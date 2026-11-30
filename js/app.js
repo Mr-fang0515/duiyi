@@ -21,6 +21,7 @@ const DEFAULTS = {
   autoSpeak: true,
   rate: 1,
   bigText: false,
+  pauseAsrOnSpeak: true,   // 听译朗读时暂停识别（防回声）
 };
 
 const state = {
@@ -36,7 +37,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.4';
+const APP_VERSION = 'v1.1.5';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugHeadEl = null;
@@ -185,6 +186,7 @@ function loadPrefs() {
   state.prefs.faceToFace = Boolean(state.prefs.faceToFace);
   state.prefs.autoSpeak = state.prefs.autoSpeak !== false;
   state.prefs.bigText = Boolean(state.prefs.bigText);
+  state.prefs.pauseAsrOnSpeak = state.prefs.pauseAsrOnSpeak !== false;
 }
 
 function savePrefs() {
@@ -754,6 +756,13 @@ function openSettingsSheet() {
       <div><div class="field-label">大字模式</div><div class="field-note">对话文字更大，适合给对面看</div></div>
       <button class="switch ${p.bigText ? 'is-on' : ''}" data-toggle="bigText" aria-label="大字模式"></button>
     </div>
+    <div class="field">
+      <div>
+        <div class="field-label">听译朗读时暂停识别</div>
+        <div class="field-note">朗读总在对方停顿 3 秒后开始；开始朗读后暂停识别，避免把自己的声音收进去</div>
+      </div>
+      <button class="switch ${p.pauseAsrOnSpeak ? 'is-on' : ''}" data-toggle="pauseAsrOnSpeak" aria-label="朗读时暂停识别"></button>
+    </div>
 
     <p class="section-title">关于</p>
     <div class="field">
@@ -840,6 +849,8 @@ const live = {
   dst: null,
   speak: false,
   speaking: false,   // 正在朗读：这期间收到的识别结果一律丢弃，防自我循环
+  ttsEndedAt: 0,     // 上一次朗读结束的时间，用来丢掉回声尾巴
+  speakTimer: null,  // 停顿 3 秒后朗读的计时器
   items: [],
   interim: '',
   queue: Promise.resolve(),
@@ -883,7 +894,9 @@ function updateLiveUI() {
   const hint = $('#liveHint');
   if (hint) {
     hint.textContent = live.on
-      ? '正在听…说一句翻一句（切到后台会停）'
+      ? (live.speak
+        ? '正在听…对方停顿 3 秒后朗读，朗读时暂停识别'
+        : '正在听…说一句翻一句（切到后台会停）')
       : '需联网 · 会持续占用麦克风，建议插着电用';
   }
   const chipName = (code) => langByCode(code).label.replace('（普通话）', '').split(' ')[0];
@@ -907,6 +920,10 @@ function openLive() {
 
 function closeLive() {
   live.engine.abort();
+  clearTimeout(live.speakTimer);
+  live.speakTimer = null;
+  stopSpeaking();
+  live.speaking = false;
   live.on = false;
   live.interim = '';
   live.items = [];
@@ -926,30 +943,57 @@ async function translateLiveItem(item) {
     item.error = err?.message || '';
   }
   renderLiveList();
-  if (live.speak && item.status === 'ok') {
-    // 音量压低一点，减少被自己麦克风收进去的概率
-    speak(item.translated, live.dst, {
-      rate: state.prefs.rate,
-      volume: 0.7,
-      onstart: () => { live.speaking = true; },
-      onend: () => { live.speaking = false; },
-      onerror: () => { live.speaking = false; },
-      onfail: () => { live.speaking = false; },   // 重试三次都没读出来，别把后面的片段全丢掉
-    });
-  }
+  // 翻译完不立刻念，等"停顿计时"到点统一念（见 scheduleLiveSpeak）
+  if (live.speak && item.status === 'ok') scheduleLiveSpeak();
+}
+
+const LIVE_SPEAK_PAUSE_MS = 3000;
+
+/** 每来一句就重置计时：连续有人在说时一直不念，等真停了 3 秒才念。 */
+function scheduleLiveSpeak() {
+  if (!live.speak) return;
+  clearTimeout(live.speakTimer);
+  live.speakTimer = setTimeout(flushLiveSpeak, LIVE_SPEAK_PAUSE_MS);
+}
+
+/** 把「已翻译但还没念过」的句子一次性念出来。 */
+function flushLiveSpeak() {
+  live.speakTimer = null;
+  if (!live.speak) return;
+  const pending = live.items.filter((it) => it.status === 'ok' && !it.spoken);
+  if (!pending.length) return;
+
+  pending.forEach((it) => { it.spoken = true; });
+  const text = pending.map((it) => it.translated).join(' ');
+  traceLine('LIVE', 'speak-batch', `${pending.length} 句`);
+
+  speak(text, live.dst, {
+    rate: state.prefs.rate,
+    volume: 0.7,
+    onstart: () => { live.speaking = true; },
+    onend: () => { live.speaking = false; live.ttsEndedAt = Date.now(); },
+    onerror: () => { live.speaking = false; live.ttsEndedAt = Date.now(); },
+    onfail: () => { live.speaking = false; live.ttsEndedAt = Date.now(); },
+  });
 }
 
 function handleLiveSegment(text) {
-  // 朗读期间听到的，多半是手机自己的外放，直接丢掉，避免自我循环翻译
-  if (live.speaking) {
+  // 朗读期间听到的，多半是手机自己的外放：
+  //   - pauseAsrOnSpeak=true  时整段朗读期间丢弃（最稳，代价是这几秒的话会丢）
+  //   - pauseAsrOnSpeak=false 时只在朗读刚结束的一小段尾巴上丢弃，其余照常识别
+  const inSpeakWindow = live.speaking && state.prefs.pauseAsrOnSpeak;
+  const inTail = !state.prefs.pauseAsrOnSpeak && Date.now() - live.ttsEndedAt < 350;
+  if (inSpeakWindow || inTail) {
     traceLine('LIVE', 'drop-echo', text.slice(0, 16));
     return;
   }
-  const item = { id: ++live.seq, text, translated: '', status: 'pending' };
+  const item = { id: ++live.seq, text, translated: '', status: 'pending', spoken: false };
   live.items.push(item);
   if (live.items.length > 120) live.items = live.items.slice(-120);
   live.interim = '';
   renderLiveList();
+  // 有人还在说：把"停顿后朗读"的计时重置掉
+  scheduleLiveSpeak();
   // 串行翻译，避免一瞬间打爆免费接口
   live.queue = live.queue.then(() => translateLiveItem(item));
 }
@@ -963,6 +1007,9 @@ function startLive() {
   stopSpeaking();
   stopAllListening();
   primeAudio();
+  clearTimeout(live.speakTimer);
+  live.speakTimer = null;
+  live.speaking = false;
   live.items = [];
   live.interim = '';
   live.seq = 0;
@@ -1080,9 +1127,17 @@ function bind() {
   $('#liveDstBtn')?.addEventListener('click', () => pickLiveLang('dst'));
   $('#liveSpeakBtn')?.addEventListener('click', () => {
     live.speak = !live.speak;
-    if (live.speak) primeAudio();   // 在用户手势里解锁朗读
+    if (live.speak) {
+      primeAudio();          // 在用户手势里解锁朗读
+      scheduleLiveSpeak();   // 已经有译文的，3 秒后开念
+    } else {
+      clearTimeout(live.speakTimer);
+      live.speakTimer = null;
+      stopSpeaking();
+      live.speaking = false;
+    }
     updateLiveUI();
-    toast(live.speak ? '已开启朗读：戴耳机可避免手机收到自己的声音' : '已关闭朗读');
+    toast(live.speak ? '已开启朗读：停顿 3 秒后念，戴耳机可避免回声' : '已关闭朗读');
   });
   const liveBody = $('#liveBody');
   liveBody?.addEventListener('scroll', () => {
@@ -1240,6 +1295,10 @@ function boot() {
   });
 
   if (new URLSearchParams(location.search).has('debug')) {
+    // 调试钩子：方便在控制台/自动化里驱动听译流程
+    window.__duiyi = {
+      live, state, handleLiveSegment, flushLiveSpeak, speak,
+    };
     setTimeout(() => {
       const m = (el) => (el ? `${el.clientWidth}/${el.scrollWidth}/${el.offsetWidth}` : '-');
       document.title = `DBG vw=${window.innerWidth} dw=${document.documentElement.clientWidth} `
