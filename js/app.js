@@ -262,7 +262,7 @@ function setListening(side, on) {
   mic?.classList.toggle('is-listening', on);
   mic?.setAttribute('aria-label', on ? '停止录音' : '开始说话');
   if (hint) {
-    if (on) hint.textContent = '正在听…停顿一下自动翻译';
+    if (on) hint.textContent = '正在听，请说话…（说完停顿一下会自动翻译）';
     else hint.textContent = side === 'A' ? '点麦克风，说你的话' : '点麦克风，让对方说话';
   }
   if (!on) state.live[side] = '';

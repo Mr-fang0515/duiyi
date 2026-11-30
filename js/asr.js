@@ -2,8 +2,12 @@
 // 重点处理 Safari / iOS 的怪脾气：
 //   1. continuous 经常被忽略，说完一段自己 onend —— 要能自动续听
 //   2. 自动续听若不在用户手势里，可能抛错误 —— 要能降级成"点一下继续"
-//   3. 静音不会自己停 —— 自己加静音看门狗
+//   3. 点在麦克风后用户可能还在酝酿，不能一上来就开始算"静音"
 //   4. 单次会话有上限 —— 加最长录制时间兜底
+//
+// 关键区分（v1.0.1 修的就是这个）：
+//   「还没开口」用 FIRST_SPEECH_MS 慢慢等；
+//   「已经说过话，停下来」才用 SILENCE_MS 快速断句。
 
 const SR = typeof window !== 'undefined'
   ? (window.SpeechRecognition || window.webkitSpeechRecognition)
@@ -11,27 +15,32 @@ const SR = typeof window !== 'undefined'
 
 export const asrSupported = Boolean(SR);
 
-const MAX_SESSION_MS = 45000;   // 单次最长录制
-const SILENCE_MS = 1400;        // 说完多久自动出结果
-const MAX_RESTARTS = 40;        // 防止无限重启
+const MAX_SESSION_MS = 45000;    // 单次最长录制
+const SILENCE_MS = 1500;         // 说过话之后，停顿多久自动出结果
+const FIRST_SPEECH_MS = 12000;   // 点完麦克风，允许犹豫多久才开口
+const MAX_RESTARTS = 40;         // 防止无限重启
 
 export class SpeechEngine {
   constructor() {
     this.rec = null;
-    this.state = 'idle';          // idle | listening | error
+    this.state = 'idle';           // idle | listening
     this.lang = null;
     this.finals = '';
     this.interim = '';
     this.restarts = 0;
     this.userStop = false;
+    this.stopReason = '';
+    this.heardSpeech = false;      // 这一段里是否已经识别到过文字
     this.onInterim = null;
     this.onFinal = null;
     this.onState = null;
     this.onError = null;
     this.silenceTimer = null;
+    this.firstSpeechTimer = null;
     this.sessionTimer = null;
-    this.startedAt = 0;
     this.restartTimer = null;
+    this.startedAt = 0;
+    this.session = 0;              // 会话令牌：旧会话的迟到回调一律丢弃
   }
 
   get listening() {
@@ -45,17 +54,22 @@ export class SpeechEngine {
 
   _clearTimers() {
     clearTimeout(this.silenceTimer);
+    clearTimeout(this.firstSpeechTimer);
     clearTimeout(this.sessionTimer);
     clearTimeout(this.restartTimer);
-    this.silenceTimer = this.sessionTimer = this.restartTimer = null;
+    this.silenceTimer = null;
+    this.firstSpeechTimer = null;
+    this.sessionTimer = null;
+    this.restartTimer = null;
   }
 
+  /** 只有已经听到过内容，才开始算"说完了没有"。 */
   _bumpSilence() {
+    if (!this.heardSpeech) return;
     clearTimeout(this.silenceTimer);
     this.silenceTimer = setTimeout(() => {
       if (this.state !== 'listening') return;
-      if (this._hasText()) this.stop('auto');
-      else this.stop('silence');
+      this.stop('auto');
     }, SILENCE_MS);
   }
 
@@ -66,19 +80,29 @@ export class SpeechEngine {
   start({ lang, onInterim, onFinal, onState, onError }) {
     if (!SR) throw new Error('这个浏览器不支持语音识别');
     this.abort();
+
     this.lang = lang;
     this.finals = '';
     this.interim = '';
     this.restarts = 0;
     this.userStop = false;
+    this.stopReason = '';
+    this.heardSpeech = false;
     this.onInterim = onInterim;
     this.onFinal = onFinal;
     this.onState = onState;
     this.onError = onError;
     this.startedAt = Date.now();
+
     this._setState('listening');
     this._spawn();
 
+    // 还没开口的宽限期：慢慢等，等他酝酿好
+    this.firstSpeechTimer = setTimeout(() => {
+      if (this.state === 'listening' && !this.heardSpeech) this.stop('silence');
+    }, FIRST_SPEECH_MS);
+
+    // 整体上限，防止一直挂着
     this.sessionTimer = setTimeout(() => {
       if (this.state === 'listening') this.stop('timeout');
     }, MAX_SESSION_MS);
@@ -86,19 +110,24 @@ export class SpeechEngine {
 
   /** 每段识别用一个新实例，避免 Safari 复用实例后的各种怪状态。 */
   _spawn() {
+    const token = ++this.session;
+    const stale = () => token !== this.session;
+
     let rec;
     try {
       rec = new SR();
-    } catch (err) {
+    } catch {
       this._fail('无法启动语音识别', 'fatal');
       return;
     }
+
     rec.lang = this.lang;
     rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
     rec.onresult = (event) => {
+      if (stale()) return;
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const result = event.results[i];
@@ -107,15 +136,25 @@ export class SpeechEngine {
         else interim += text;
       }
       this.interim = interim;
-      this._bumpSilence();
+
       const shown = (this.finals + this.interim).trim();
-      if (shown) this.onInterim?.(shown);
+      if (!shown) return;
+
+      if (!this.heardSpeech) {
+        // 第一次听到人声：把"等开口"的宽限计时器撤掉，改由静音看门狗接管
+        this.heardSpeech = true;
+        clearTimeout(this.firstSpeechTimer);
+        this.firstSpeechTimer = null;
+      }
+      this._bumpSilence();
+      this.onInterim?.(shown);
     };
 
     rec.onerror = (event) => {
+      if (stale()) return;
       const code = event?.error || 'unknown';
       if (code === 'aborted') return;               // 我们自己关的
-      if (code === 'no-speech') return;              // 没听到，等看门狗处理
+      if (code === 'no-speech') return;              // 没听到，交给宽限/看门狗
       if (code === 'network') { this._fail('语音识别需要联网，请检查网络', 'network'); return; }
       if (code === 'not-allowed' || code === 'service-not-allowed') {
         this._fail('没有麦克风权限：请在 Safari 地址栏左边允许麦克风', 'permission');
@@ -127,59 +166,73 @@ export class SpeechEngine {
     };
 
     rec.onend = () => {
+      if (stale()) return;
       if (this.state !== 'listening') return;
-      if (this.userStop) { this._finish(); return; }
-      if (this._hasText()) { this._finish(); return; }   // 说完一段，直接出结果
-      // 什么都没听到，可能是系统自动断流：给几次续听机会
-      if (this.restarts < 3) { this._respawn(); return; }
-      this._finish();
+      if (this.userStop) { this._finish(this.stopReason); return; }
+      if (this._hasText()) { this._finish('auto'); return; }
+
+      // 还没开口就被系统断流：只要没超过宽限期就继续听
+      const waited = Date.now() - this.startedAt;
+      if (!this.heardSpeech && waited < FIRST_SPEECH_MS) {
+        this._respawn();
+        return;
+      }
+      this._finish('silence');
     };
 
     rec.onstart = () => {
+      if (stale()) return;
       this._setState('listening');
-      this._bumpSilence();
+      // 注意：这里不启动静音计时，等真的听到内容再说
     };
 
     this.rec = rec;
     try {
       rec.start();
-    } catch (err) {
+    } catch {
       // iOS 上非手势重启会抛 InvalidStateError / NotAllowedError
-      if (this._hasText()) this._finish();
+      if (this._hasText()) this._finish('auto');
       else this._fail('请再点一下麦克风继续', 'needtap');
     }
   }
 
+  /** 被系统断流后接着听：退避要克制，别在用户开口的瞬间留出空档。 */
   _respawn() {
+    if (this.restarts >= MAX_RESTARTS) {
+      this._finish('silence');
+      return;
+    }
     this.restarts += 1;
+    const delay = Math.min(600, 300 + this.restarts * 50);
     clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
       if (this.state !== 'listening') return;
       this._spawn();
-      if (this.restarts > MAX_RESTARTS) this.stop('limit');
-    }, 260);
+    }, delay);
   }
 
   /** 用户主动停，或看门狗判定说完。 */
   stop(reason = 'user') {
     if (this.state !== 'listening') return;
+    this.stopReason = reason;
     this.userStop = true;
     this._clearTimers();
     try {
       this.rec?.stop();
     } catch {
-      this._finish();
+      this._finish(reason);
       return;
     }
     // 有的浏览器 onend 迟迟不来，兜底
     this.restartTimer = setTimeout(() => {
-      if (this.state === 'listening') this._finish();
+      if (this.state === 'listening') this._finish(reason);
     }, 700);
   }
 
   /** 直接放弃本次结果（切页面、切换语言时用）。 */
   abort() {
     this._clearTimers();
+    this.session += 1;          // 让旧会话的迟到回调全部失效
     this.userStop = true;
     if (this.state === 'listening') this._setState('idle');
     try {
@@ -188,21 +241,38 @@ export class SpeechEngine {
     this.rec = null;
     this.finals = '';
     this.interim = '';
+    this.heardSpeech = false;
   }
 
-  _finish() {
+  _finish(reason = 'user') {
     if (this.state === 'idle') return;
     const text = (this.finals + this.interim).trim();
+    const heard = this.heardSpeech;
+
+    this.session += 1;
     this._clearTimers();
     this._setState('idle');
     this.rec = null;
     this.finals = '';
     this.interim = '';
-    if (text) this.onFinal?.(text);
-    else this.onError?.(new Error('没听到声音，请再说一次'), 'no-speech');
+    this.heardSpeech = false;
+
+    if (text) {
+      this.onFinal?.(text);
+      return;
+    }
+    // 只有真的等过了/真的没说话，才提示失败
+    const message = reason === 'silence'
+      ? '没听到声音，再点一次麦克风'
+      : '没有识别到内容，请再说一次';
+    const err = new Error(message);
+    err.code = 'no-speech';
+    err.heard = heard;
+    this.onError?.(err, 'no-speech');
   }
 
   _fail(message, code) {
+    this.session += 1;
     this._clearTimers();
     this._setState('idle');
     try {
