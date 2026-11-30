@@ -9,8 +9,9 @@
 const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
 
 let voices = [];
-let primed = false;
+let primedAt = 0;
 let tracer = null;
+let audioCtx = null;
 
 const trace = (event, detail = '') => {
   try {
@@ -63,12 +64,16 @@ export function voiceCount() {
   return voices.length;
 }
 
-/** 必须在用户手势里调一次，否则 iOS 会拦掉后续所有朗读。 */
+/** 必须在用户手势里调一次，否则 iOS 会拦掉后续所有朗读。
+ *  不再是"一次性"：每次点麦克风都重新热一下音频会话（空格无声，用户无感）。 */
 export function primeAudio() {
-  if (primed || !synth) return;
-  primed = true;
+  if (!synth) return;
+  const now = Date.now();
+  if (now - primedAt < 500) return;   // 防抖，别连点就狂念
+  primedAt = now;
   try {
     // 有些 iOS 版本会忽略音量 0 的 utterance，等于没解锁，所以用正常音量念一个空格（本就无声）
+    unlockAudioContext();
     synth.resume?.();
     const u = new SpeechSynthesisUtterance(' ');
     u.volume = 1;
@@ -83,6 +88,31 @@ export function primeAudio() {
   } catch (err) {
     trace('tts-prime-fail', err?.message || '');
   }
+}
+
+/** 建一个常驻 AudioContext，用来把音频会话从"录音模式"踢回"播放模式"。 */
+export function unlockAudioContext() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch { /* 忽略 */ }
+}
+
+/** 播一小段静音，促使系统把音频会话切回播放。 */
+function warmAudioSession() {
+  if (!audioCtx) return;
+  try {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const frames = Math.max(1, Math.floor(audioCtx.sampleRate * 0.03));
+    const buf = audioCtx.createBuffer(1, frames, audioCtx.sampleRate);
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(audioCtx.destination);
+    src.start();
+    trace('tts-warm');
+  } catch { /* 忽略 */ }
 }
 
 export function stopSpeaking() {
@@ -115,7 +145,10 @@ export function speak(text, lang, opts = {}) {
   utter.pitch = 1;
   utter.volume = 1;
 
+  let started = false;
+
   utter.onstart = () => {
+    started = true;
     trace('tts-start', `${lang} “${content.slice(0, 10)}”`);
     opts.onstart?.();
   };
@@ -128,28 +161,35 @@ export function speak(text, lang, opts = {}) {
     opts.onerror?.();
   };
 
-  // 录音刚停，音频会话要一点时间切回播放；cancel 之后立刻 speak 也会被吞
-  setTimeout(() => {
+  // 录音刚停，音频会话要切回播放；cancel 后立刻 speak 也会被吞。
+  // 失败就退避重试，最多 3 次，仍不行就交给用户手动点喇叭。
+  const delays = [700, 1400, 2200];
+
+  const attempt = (n) => {
+    if (started) return;
+    warmAudioSession();
     try {
       synth.resume?.();
       synth.speak(utter);
-      trace('tts-speak', `${lang} voice=${voice?.name || 'default'}`);
-
-      // iOS 偶发静默吞掉第一次，900ms 还没开始就读就重试一次
-      setTimeout(() => {
-        if (!synth.speaking && !synth.pending) {
-          trace('tts-retry');
-          try {
-            synth.cancel();
-            synth.speak(utter);
-          } catch { /* 忽略 */ }
-        }
-      }, 900);
+      trace('tts-speak', `try${n} ${lang} voice=${voice?.name || 'default'}`);
     } catch (err) {
       trace('tts-speak-fail', err?.message || '');
       opts.onerror?.();
+      return;
     }
-  }, 250);
+    if (n <= delays.length) {
+      setTimeout(() => {
+        if (started) return;
+        if (n === delays.length) {
+          trace('tts-giveup');
+          opts.onfail?.();
+          return;
+        }
+        attempt(n + 1);
+      }, delays[n - 1]);
+    }
+  };
 
+  setTimeout(() => attempt(1), 350);
   return true;
 }

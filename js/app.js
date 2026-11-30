@@ -36,7 +36,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.0.6';
+const APP_VERSION = 'v1.0.7';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugBody = null;
@@ -368,7 +368,10 @@ async function runTranslation(turn) {
     if (state.prefs.autoSpeak) {
       const anyVoice = (window.speechSynthesis?.getVoices?.() || []).length > 0;
       if (anyVoice && !hasVoiceFor(turn.toLang)) toast('系统没装该语言的语音包，只显示文字');
-      speak(turn.translated, turn.toLang, { rate: state.prefs.rate });
+      speak(turn.translated, turn.toLang, {
+        rate: state.prefs.rate,
+        onfail: () => toast('朗读被系统拦住了，点消息上的 🔊 可手动朗读'),
+      });
     }
   } else {
     toast(turn.error);
