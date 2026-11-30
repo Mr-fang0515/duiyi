@@ -36,7 +36,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.3';
+const APP_VERSION = 'v1.1.4';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugHeadEl = null;
@@ -839,6 +839,7 @@ const live = {
   src: null,
   dst: null,
   speak: false,
+  speaking: false,   // 正在朗读：这期间收到的识别结果一律丢弃，防自我循环
   items: [],
   interim: '',
   queue: Promise.resolve(),
@@ -926,11 +927,24 @@ async function translateLiveItem(item) {
   }
   renderLiveList();
   if (live.speak && item.status === 'ok') {
-    speak(item.translated, live.dst, { rate: state.prefs.rate });
+    // 音量压低一点，减少被自己麦克风收进去的概率
+    speak(item.translated, live.dst, {
+      rate: state.prefs.rate,
+      volume: 0.7,
+      onstart: () => { live.speaking = true; },
+      onend: () => { live.speaking = false; },
+      onerror: () => { live.speaking = false; },
+      onfail: () => { live.speaking = false; },   // 重试三次都没读出来，别把后面的片段全丢掉
+    });
   }
 }
 
 function handleLiveSegment(text) {
+  // 朗读期间听到的，多半是手机自己的外放，直接丢掉，避免自我循环翻译
+  if (live.speaking) {
+    traceLine('LIVE', 'drop-echo', text.slice(0, 16));
+    return;
+  }
   const item = { id: ++live.seq, text, translated: '', status: 'pending' };
   live.items.push(item);
   if (live.items.length > 120) live.items = live.items.slice(-120);

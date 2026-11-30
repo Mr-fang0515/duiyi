@@ -143,7 +143,7 @@ export function speak(text, lang, opts = {}) {
   }
   utter.rate = rate;
   utter.pitch = 1;
-  utter.volume = 1;
+  utter.volume = Math.min(1, Math.max(0.2, Number(opts.volume ?? 1)));
 
   let started = false;
 
