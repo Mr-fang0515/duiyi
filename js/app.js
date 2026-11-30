@@ -36,7 +36,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.0.7';
+const APP_VERSION = 'v1.1.0';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugBody = null;
@@ -785,6 +785,189 @@ function openSettingsSheet() {
   });
 }
 
+/* ---------------- 连续听译 ---------------- */
+
+const live = {
+  engine: new SpeechEngine(),
+  on: false,
+  src: null,
+  dst: null,
+  speak: false,
+  items: [],
+  interim: '',
+  queue: Promise.resolve(),
+  seq: 0,
+};
+
+function renderLiveList() {
+  const body = $('#liveBody');
+  if (!body) return;
+  const stick = body.dataset.stick !== '0';
+
+  if (!live.items.length && !live.interim) {
+    body.innerHTML = '<p class="live-empty">点下面的按钮开始<br>之后它会一直听，说一句翻一句</p>';
+    return;
+  }
+
+  const rows = live.items.map((it) => {
+    const cls = it.status === 'error' ? 'live-row is-error' : 'live-row';
+    const dst = it.status === 'pending'
+      ? '翻译中…'
+      : (it.status === 'error' ? '这句没翻出来，已跳过' : it.translated);
+    return `<div class="${cls}"><p class="src">${esc(it.text)}</p><p class="dst">${esc(dst)}</p></div>`;
+  });
+  if (live.interim) {
+    rows.push(`<div class="live-row is-live"><p class="src">${esc(live.interim)}</p><p class="dst">识别中</p></div>`);
+  }
+  body.innerHTML = rows.join('');
+  if (stick) body.scrollTop = body.scrollHeight;
+}
+
+function updateLiveUI() {
+  $('#liveMode')?.classList.toggle('is-listening', live.on);
+
+  const btn = $('#liveToggle');
+  if (btn) {
+    btn.textContent = live.on ? '停止听译' : '开始听译';
+    btn.classList.toggle('is-on', live.on);
+  }
+  const hint = $('#liveHint');
+  if (hint) {
+    hint.textContent = live.on
+      ? '正在听…说一句翻一句（切到后台会停）'
+      : '需联网 · 会持续占用麦克风，建议插着电用';
+  }
+  const srcBtn = $('#liveSrcBtn');
+  if (srcBtn) srcBtn.textContent = langByCode(live.src || state.prefs.langA).label.split(' ')[0];
+  const dstBtn = $('#liveDstBtn');
+  if (dstBtn) dstBtn.textContent = langByCode(live.dst || state.prefs.langB).label.split(' ')[0];
+  $('#liveSpeakBtn')?.classList.toggle('is-on', live.speak);
+}
+
+function openLive() {
+  stopAllListening();
+  stopSpeaking();
+  live.src = live.src || state.prefs.langA;
+  live.dst = live.dst || state.prefs.langB;
+  const el = $('#liveMode');
+  if (el) el.hidden = false;
+  renderLiveList();
+  updateLiveUI();
+}
+
+function closeLive() {
+  live.engine.abort();
+  live.on = false;
+  live.interim = '';
+  live.items = [];
+  renderLiveList();
+  updateLiveUI();
+  const el = $('#liveMode');
+  if (el) el.hidden = true;
+}
+
+async function translateLiveItem(item) {
+  try {
+    const res = await translate(item.text, live.src, live.dst);
+    item.translated = res.text;
+    item.status = 'ok';
+  } catch (err) {
+    item.status = 'error';
+    item.error = err?.message || '';
+  }
+  renderLiveList();
+  if (live.speak && item.status === 'ok') {
+    speak(item.translated, live.dst, { rate: state.prefs.rate });
+  }
+}
+
+function handleLiveSegment(text) {
+  const item = { id: ++live.seq, text, translated: '', status: 'pending' };
+  live.items.push(item);
+  if (live.items.length > 120) live.items = live.items.slice(-120);
+  live.interim = '';
+  renderLiveList();
+  // 串行翻译，避免一瞬间打爆免费接口
+  live.queue = live.queue.then(() => translateLiveItem(item));
+}
+
+function startLive() {
+  if (live.src === live.dst) {
+    toast('听译的两种语言不能相同');
+    return;
+  }
+  primeAudio();
+  stopSpeaking();
+  stopAllListening();
+  live.items = [];
+  live.interim = '';
+  live.seq = 0;
+  renderLiveList();
+
+  try {
+    live.engine.start({
+      lang: live.src,
+      mode: 'continuous',
+      onSegment: handleLiveSegment,
+      onInterim: (text) => {
+        live.interim = text;
+        renderLiveList();
+      },
+      onState: (s) => {
+        live.on = s === 'listening';
+        if (!live.on) live.interim = '';
+        updateLiveUI();
+        renderLiveList();
+      },
+      onError: (err) => {
+        toast(err.message);
+        live.on = false;
+        updateLiveUI();
+      },
+    });
+  } catch (err) {
+    toast(err.message || '无法开始听译');
+    live.on = false;
+    updateLiveUI();
+  }
+}
+
+function toggleLive() {
+  if (live.engine.listening) live.engine.stop('user');
+  else startLive();
+}
+
+function pickLiveLang(which) {
+  const cur = which === 'src' ? live.src : live.dst;
+  const html = `<p class="field-note">${which === 'src' ? '要听哪种语言' : '翻译成哪种语言'}</p>
+    <div class="lang-grid">
+      ${LANGS.map((l) => `<button class="lang-opt ${l.code === cur ? 'is-current' : ''}" data-lang="${l.code}">
+        <span class="badge">${esc(l.short)}</span><span>${esc(l.label)}</span>
+      </button>`).join('')}
+    </div>`;
+  openSheet(which === 'src' ? '听到的语言' : '翻译成', html, (root) => {
+    $$('[data-lang]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.lang;
+        if (which === 'src') live.src = code;
+        else live.dst = code;
+        // 两侧撞车就自动换掉另一边，避免自己翻自己
+        if (live.src === live.dst) {
+          const fallback = state.prefs.langA === code ? state.prefs.langB : state.prefs.langA;
+          if (which === 'src') live.dst = fallback;
+          else live.src = fallback;
+        }
+        closeSheet();
+        updateLiveUI();
+        if (live.engine.listening) {
+          live.engine.stop('user');
+          setTimeout(startLive, 260);
+        }
+      });
+    });
+  });
+}
+
 /* ---------------- 事件绑定 ---------------- */
 
 function bind() {
@@ -825,6 +1008,23 @@ function bind() {
   $('#histBtn')?.addEventListener('click', openHistorySheet);
   $('#setBtn')?.addEventListener('click', openSettingsSheet);
 
+  // 连续听译
+  $('#liveBtn')?.addEventListener('click', openLive);
+  $('#liveClose')?.addEventListener('click', closeLive);
+  $('#liveToggle')?.addEventListener('click', toggleLive);
+  $('#liveSrcBtn')?.addEventListener('click', () => pickLiveLang('src'));
+  $('#liveDstBtn')?.addEventListener('click', () => pickLiveLang('dst'));
+  $('#liveSpeakBtn')?.addEventListener('click', () => {
+    live.speak = !live.speak;
+    updateLiveUI();
+    toast(live.speak ? '每句译文会自动朗读' : '已关闭朗读');
+  });
+  const liveBody = $('#liveBody');
+  liveBody?.addEventListener('scroll', () => {
+    const nearBottom = liveBody.scrollHeight - liveBody.scrollTop - liveBody.clientHeight < 40;
+    liveBody.dataset.stick = nearBottom ? '1' : '0';
+  }, { passive: true });
+
   // 抽屉关闭
   sheet?.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]')) closeSheet();
@@ -832,6 +1032,7 @@ function bind() {
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!$('#bigcard')?.hidden) { closeBigCard(); return; }
+    if (!$('#liveMode')?.hidden) { closeLive(); return; }
     if (!sheet.hidden) closeSheet();
   });
 
@@ -935,6 +1136,8 @@ function boot() {
   bind();
   ensureDebugPanel();
   setTtsTracer((event, detail) => traceLine('TTS', event, detail));
+  live.engine.onTrace = (event, detail) => traceLine('LIVE', event, detail);
+  bindVisibilityStop(live.engine);
   // iOS 上 navigator.onLine 启动瞬间可能误报离线，别据此显示横幅；
   // 只认真实发生的 offline 事件和翻译失败。
   setOfflineBanner(false);
