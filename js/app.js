@@ -36,55 +36,101 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.1';
+const APP_VERSION = 'v1.1.2';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
+let debugHeadEl = null;
 let debugBody = null;
+let debugCount = 0;
+let debugExpanded = false;
+
+function applyDebugState() {
+  if (!debugEl) return;
+  const root = document.documentElement;
+  if (debugExpanded) {
+    debugEl.style.maxHeight = '45vh';
+    debugBody.style.display = 'block';
+    debugBody.style.maxHeight = 'calc(45vh - 44px)';
+    root.style.setProperty('--debug-inset', '45vh');
+  } else {
+    debugEl.style.maxHeight = '36px';
+    debugBody.style.display = 'none';
+    root.style.setProperty('--debug-inset', '36px');
+  }
+  const title = debugHeadEl?.querySelector('#debugTitle');
+  if (title) {
+    title.textContent = debugExpanded
+      ? `调试 ${APP_VERSION} · ${debugCount} 条 · 点这里收起`
+      : `调试 ${APP_VERSION} · ${debugCount} 条 · 点这里看日志`;
+  }
+  const copy = debugHeadEl?.querySelector('button');
+  if (copy) copy.style.display = debugExpanded ? 'inline-block' : 'none';
+}
+
+function toggleDebug() {
+  debugExpanded = !debugExpanded;
+  applyDebugState();
+}
 
 function ensureDebugPanel() {
   if (!DEBUG || debugEl) return;
   // 调试模式下把离线条拿掉，避免面板和它叠在一起
   document.getElementById('offlineBar')?.remove();
+
   debugEl = document.createElement('div');
   debugEl.id = 'debugPanel';
   debugEl.style.cssText = [
     'position:fixed', 'left:0', 'right:0', 'top:0', 'z-index:200',
-    'min-height:56px', 'max-height:40vh', 'overflow:auto', 'background:rgba(0,0,0,.9)',
+    'overflow:hidden', 'background:rgba(0,0,0,.92)',
     'color:#7dd3fc', 'font:11px/1.45 ui-monospace,Menlo,monospace',
-    'padding:calc(6px + env(safe-area-inset-top)) 10px 8px',
-    'white-space:pre-wrap', 'border-bottom:1px solid #164e63',
+    'border-bottom:1px solid #164e63',
   ].join(';');
 
-  const head = document.createElement('div');
-  head.id = 'debugHead';
-  head.style.cssText = 'color:#38bdf8;font-weight:600;padding-bottom:3px';
-  head.textContent = `调试 ${APP_VERSION} · ${navigator.onLine ? '在线' : '离线'} · 等待点麦克风…`;
-  head.title = '点一下复制全部日志';
-  debugEl.appendChild(head);
+  debugHeadEl = document.createElement('div');
+  debugHeadEl.id = 'debugHead';
+  debugHeadEl.style.cssText = 'display:flex;align-items:center;gap:8px;'
+    + 'padding:calc(8px + env(safe-area-inset-top)) 10px 6px';
 
-  debugBody = document.createElement('div');
-  debugEl.appendChild(debugBody);
+  const title = document.createElement('div');
+  title.id = 'debugTitle';
+  title.style.cssText = 'flex:1 1 auto;min-width:0;color:#38bdf8;font-weight:600;'
+    + 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+  title.addEventListener('click', toggleDebug);
 
-  debugEl.addEventListener('click', async () => {
+  const copy = document.createElement('button');
+  copy.textContent = '复制';
+  copy.style.cssText = 'flex:0 0 auto;padding:3px 9px;border-radius:6px;'
+    + 'background:#0e4a63;color:#bae6fd;font-size:11px;display:none';
+  copy.addEventListener('click', async (e) => {
+    e.stopPropagation();
     try {
-      await navigator.clipboard.writeText(debugEl.textContent);
-      head.textContent = '已复制到剪贴板 ✓';
-      setTimeout(() => {
-        head.textContent = `调试 ${APP_VERSION} · ${navigator.onLine ? '在线' : '离线'}`;
-      }, 900);
+      await navigator.clipboard.writeText(debugBody.textContent);
+      copy.textContent = '已复制';
+      setTimeout(() => { copy.textContent = '复制'; }, 900);
     } catch { /* 忽略 */ }
   });
 
+  debugHeadEl.appendChild(title);
+  debugHeadEl.appendChild(copy);
+
+  debugBody = document.createElement('div');
+  debugBody.style.cssText = 'padding:0 10px 8px;white-space:pre-wrap;overflow-y:auto';
+
+  debugEl.appendChild(debugHeadEl);
+  debugEl.appendChild(debugBody);
   document.body.appendChild(debugEl);
+  applyDebugState();
 }
 
 function traceLine(side, event, detail) {
   if (!DEBUG) return;
   ensureDebugPanel();
+  debugCount += 1;
   const t = new Date().toISOString().slice(11, 23);
   debugBody.appendChild(document.createTextNode(`${t} ${side} ${event} ${detail}\n`));
-  debugEl.scrollTop = debugEl.scrollHeight;
+  if (debugExpanded) debugBody.scrollTop = debugBody.scrollHeight;
   while (debugBody.childNodes.length > 60) debugBody.removeChild(debugBody.firstChild);
+  applyDebugState();
 }
 
 /* ---------------- 小工具 ---------------- */
@@ -839,10 +885,11 @@ function updateLiveUI() {
       ? '正在听…说一句翻一句（切到后台会停）'
       : '需联网 · 会持续占用麦克风，建议插着电用';
   }
+  const chipName = (code) => langByCode(code).label.replace('（普通话）', '').split(' ')[0];
   const srcBtn = $('#liveSrcBtn');
-  if (srcBtn) srcBtn.textContent = langByCode(live.src || state.prefs.langA).label.split(' ')[0];
+  if (srcBtn) srcBtn.textContent = chipName(live.src || state.prefs.langA);
   const dstBtn = $('#liveDstBtn');
-  if (dstBtn) dstBtn.textContent = langByCode(live.dst || state.prefs.langB).label.split(' ')[0];
+  if (dstBtn) dstBtn.textContent = chipName(live.dst || state.prefs.langB);
   $('#liveSpeakBtn')?.classList.toggle('is-on', live.speak);
 }
 
