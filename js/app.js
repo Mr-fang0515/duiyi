@@ -36,7 +36,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.0';
+const APP_VERSION = 'v1.1.1';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugBody = null;
@@ -805,7 +805,9 @@ function renderLiveList() {
   const stick = body.dataset.stick !== '0';
 
   if (!live.items.length && !live.interim) {
-    body.innerHTML = '<p class="live-empty">点下面的按钮开始<br>之后它会一直听，说一句翻一句</p>';
+    body.innerHTML = live.on
+      ? '<p class="live-empty">正在听…说一句试试<br><span class="live-sub">识别到的内容会立刻出现在这里</span></p>'
+      : '<p class="live-empty">点下面的按钮开始<br>之后它会一直听，说一句翻一句</p>';
     return;
   }
 
@@ -896,9 +898,10 @@ function startLive() {
     toast('听译的两种语言不能相同');
     return;
   }
-  primeAudio();
+  // 先停朗读再开麦：prime 在 stopSpeaking 后面才不会被立刻取消掉
   stopSpeaking();
   stopAllListening();
+  primeAudio();
   live.items = [];
   live.interim = '';
   live.seq = 0;
@@ -1016,6 +1019,7 @@ function bind() {
   $('#liveDstBtn')?.addEventListener('click', () => pickLiveLang('dst'));
   $('#liveSpeakBtn')?.addEventListener('click', () => {
     live.speak = !live.speak;
+    if (live.speak) primeAudio();   // 在用户手势里解锁朗读
     updateLiveUI();
     toast(live.speak ? '每句译文会自动朗读' : '已关闭朗读');
   });
