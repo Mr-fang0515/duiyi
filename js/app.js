@@ -4,7 +4,7 @@
 import { LANGS, langByCode, isTranslatable, tidy } from './core.js';
 import { translate, clearTranslationCache } from './translate.js';
 import { SpeechEngine, asrSupported, bindVisibilityStop } from './asr.js';
-import { speak, stopSpeaking, primeAudio, hasVoiceFor } from './tts.js';
+import { speak, stopSpeaking, primeAudio, hasVoiceFor, setTtsTracer, voiceCount } from './tts.js';
 import {
   PHRASE_CATEGORIES, PHRASE_LANGS, PHRASE_LANG_LABEL,
   searchPhrases, phraseText,
@@ -36,7 +36,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.0.5';
+const APP_VERSION = 'v1.0.6';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugBody = null;
@@ -694,6 +694,10 @@ function openSettingsSheet() {
       <button class="switch ${p.autoSpeak ? 'is-on' : ''}" data-toggle="autoSpeak" aria-label="自动朗读"></button>
     </div>
     <div class="field">
+      <div><div class="field-label">试听朗读</div><div class="field-note">没声音时先看手机侧边静音开关和音量（系统语音数：${voiceCount()}）</div></div>
+      <button class="field-value" data-test-tts="1">▶ 试听</button>
+    </div>
+    <div class="field">
       <div><div class="field-label">朗读语速</div><div class="field-note" id="rateNote">${p.rate.toFixed(2)}×</div></div>
       <input class="slider" type="range" min="0.7" max="1.3" step="0.05" value="${p.rate}" id="rateSlider">
     </div>
@@ -749,6 +753,18 @@ function openSettingsSheet() {
     });
     slider?.addEventListener('change', () => {
       speak('语速已调整', langOf('B'), { rate: state.prefs.rate });
+    });
+
+    $('[data-test-tts]', root)?.addEventListener('click', () => {
+      const lang = langOf('B');
+      const base = lang.split('-')[0];
+      const sample = phraseText(
+        { zh: '你好！', en: 'Hello!', ja: 'こんにちは！', ko: '안녕하세요!', es: '¡Hola!' },
+        PHRASE_LANGS.includes(base) ? base : 'en',
+      );
+      primeAudio();
+      speak(sample, lang, { rate: state.prefs.rate });
+      toast(`朗读测试：${sample}`);
     });
 
     $('#clearCache', root)?.addEventListener('click', () => {
@@ -915,6 +931,7 @@ function boot() {
   applyPrefs();
   bind();
   ensureDebugPanel();
+  setTtsTracer((event, detail) => traceLine('TTS', event, detail));
   // iOS 上 navigator.onLine 启动瞬间可能误报离线，别据此显示横幅；
   // 只认真实发生的 offline 事件和翻译失败。
   setOfflineBanner(false);
