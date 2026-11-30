@@ -34,6 +34,44 @@ const engines = { A: new SpeechEngine(), B: new SpeechEngine() };
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+/* ---------------- 调试日志（?debug=1 打开） ---------------- */
+
+const DEBUG = new URLSearchParams(location.search).has('debug');
+let debugEl = null;
+
+function traceLine(side, event, detail) {
+  if (!DEBUG) return;
+  if (!debugEl) {
+    debugEl = document.createElement('div');
+    debugEl.id = 'debugPanel';
+    debugEl.style.cssText = [
+      'position:fixed', 'left:0', 'right:0', 'top:0', 'z-index:200',
+      'max-height:38vh', 'overflow:auto', 'background:rgba(0,0,0,.88)',
+      'color:#7dd3fc', 'font:11px/1.45 ui-monospace,Menlo,monospace',
+      'padding:calc(6px + env(safe-area-inset-top)) 10px 8px',
+      'white-space:pre-wrap', 'border-bottom:1px solid #164e63',
+    ].join(';');
+    debugEl.title = '点一下复制全部日志';
+    debugEl.addEventListener('click', async () => {
+      const text = debugEl.textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        debugEl.style.color = '#86efac';
+        setTimeout(() => { debugEl.style.color = '#7dd3fc'; }, 300);
+      } catch { /* 忽略 */ }
+    });
+    const hint = document.createElement('div');
+    hint.textContent = '调试日志（点一下复制）';
+    hint.style.cssText = 'position:sticky;top:0;color:#38bdf8;font-weight:600;padding-bottom:4px';
+    debugEl.appendChild(hint);
+    document.body.appendChild(debugEl);
+  }
+  const t = new Date().toISOString().slice(11, 23);
+  debugEl.appendChild(document.createTextNode(`${t} ${side} ${event} ${detail}\n`));
+  debugEl.scrollTop = debugEl.scrollHeight;
+  while (debugEl.childNodes.length > 80) debugEl.removeChild(debugEl.childNodes[1]);
+}
+
 /* ---------------- 小工具 ---------------- */
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -353,6 +391,7 @@ function startListening(side) {
   stopAllListening(side);
   const lang = langOf(side);
   setListening(side, true);
+  engines[side].onTrace = (event, detail) => traceLine(side, event, detail);
   try {
     engines[side].start({
       lang,

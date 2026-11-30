@@ -19,6 +19,7 @@ const MAX_SESSION_MS = 45000;    // 单次最长录制
 const SILENCE_MS = 1500;         // 说过话之后，停顿多久自动出结果
 const FIRST_SPEECH_MS = 12000;   // 点完麦克风，允许犹豫多久才开口
 const MAX_RESTARTS = 40;         // 防止无限重启
+const MAX_SILENT_RESTARTS = 3;   // 「还没开口」时的重连次数上限（每次重连 iOS 会响一声）
 
 export class SpeechEngine {
   constructor() {
@@ -41,6 +42,13 @@ export class SpeechEngine {
     this.restartTimer = null;
     this.startedAt = 0;
     this.session = 0;              // 会话令牌：旧会话的迟到回调一律丢弃
+    this.onTrace = null;           // 调试用：记录每一次引擎动作
+  }
+
+  _trace(event, detail = '') {
+    try {
+      this.onTrace?.(event, detail);
+    } catch { /* 调试逻辑不许影响主流程 */ }
   }
 
   get listening() {
@@ -93,6 +101,7 @@ export class SpeechEngine {
     this.onState = onState;
     this.onError = onError;
     this.startedAt = Date.now();
+    this._trace('start', lang);
 
     this._setState('listening');
     this._spawn();
@@ -112,6 +121,7 @@ export class SpeechEngine {
   _spawn() {
     const token = ++this.session;
     const stale = () => token !== this.session;
+    this._trace('spawn', `#${token}`);
 
     let rec;
     try {
@@ -153,6 +163,7 @@ export class SpeechEngine {
     rec.onerror = (event) => {
       if (stale()) return;
       const code = event?.error || 'unknown';
+      this._trace('error', code);
       if (code === 'aborted') return;               // 我们自己关的
       if (code === 'no-speech') return;              // 没听到，交给宽限/看门狗
       if (code === 'network') { this._fail('语音识别需要联网，请检查网络', 'network'); return; }
@@ -167,6 +178,7 @@ export class SpeechEngine {
 
     rec.onend = () => {
       if (stale()) return;
+      this._trace('onend', `+${Date.now() - this.startedAt}ms text=${this._hasText()}`);
       if (this.state !== 'listening') return;
       if (this.userStop) { this._finish(this.stopReason); return; }
       if (this._hasText()) { this._finish('auto'); return; }
@@ -182,6 +194,7 @@ export class SpeechEngine {
 
     rec.onstart = () => {
       if (stale()) return;
+      this._trace('onstart');
       this._setState('listening');
       // 注意：这里不启动静音计时，等真的听到内容再说
     };
@@ -198,12 +211,18 @@ export class SpeechEngine {
 
   /** 被系统断流后接着听：退避要克制，别在用户开口的瞬间留出空档。 */
   _respawn() {
+    // 还没开口就反复断流：iOS 每重连一次都会响一声，限次，别变成提示音轰炸
+    if (!this.heardSpeech && this.restarts >= MAX_SILENT_RESTARTS) {
+      this._finish('silence');
+      return;
+    }
     if (this.restarts >= MAX_RESTARTS) {
       this._finish('silence');
       return;
     }
     this.restarts += 1;
     const delay = Math.min(600, 300 + this.restarts * 50);
+    this._trace('respawn', `n=${this.restarts} delay=${delay}ms`);
     clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
       if (this.state !== 'listening') return;
@@ -214,6 +233,7 @@ export class SpeechEngine {
   /** 用户主动停，或看门狗判定说完。 */
   stop(reason = 'user') {
     if (this.state !== 'listening') return;
+    this._trace('stop', reason);
     this.stopReason = reason;
     this.userStop = true;
     this._clearTimers();
@@ -233,6 +253,7 @@ export class SpeechEngine {
   abort() {
     this._clearTimers();
     this.session += 1;          // 让旧会话的迟到回调全部失效
+    this._trace('abort');
     this.userStop = true;
     if (this.state === 'listening') this._setState('idle');
     try {
@@ -248,6 +269,7 @@ export class SpeechEngine {
     if (this.state === 'idle') return;
     const text = (this.finals + this.interim).trim();
     const heard = this.heardSpeech;
+    this._trace('finish', `${reason} chars=${text.length}`);
 
     this.session += 1;
     this._clearTimers();
@@ -273,6 +295,7 @@ export class SpeechEngine {
 
   _fail(message, code) {
     this.session += 1;
+    this._trace('fail', `${code}: ${message}`);
     this._clearTimers();
     this._setState('idle');
     try {
