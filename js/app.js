@@ -36,40 +36,55 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
+const APP_VERSION = 'v1.0.3';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
+let debugBody = null;
+
+function ensureDebugPanel() {
+  if (!DEBUG || debugEl) return;
+  // 调试模式下把离线条拿掉，避免面板和它叠在一起
+  document.getElementById('offlineBar')?.remove();
+  debugEl = document.createElement('div');
+  debugEl.id = 'debugPanel';
+  debugEl.style.cssText = [
+    'position:fixed', 'left:0', 'right:0', 'top:0', 'z-index:200',
+    'min-height:56px', 'max-height:40vh', 'overflow:auto', 'background:rgba(0,0,0,.9)',
+    'color:#7dd3fc', 'font:11px/1.45 ui-monospace,Menlo,monospace',
+    'padding:calc(6px + env(safe-area-inset-top)) 10px 8px',
+    'white-space:pre-wrap', 'border-bottom:1px solid #164e63',
+  ].join(';');
+
+  const head = document.createElement('div');
+  head.id = 'debugHead';
+  head.style.cssText = 'color:#38bdf8;font-weight:600;padding-bottom:3px';
+  head.textContent = `调试 ${APP_VERSION} · ${navigator.onLine ? '在线' : '离线'} · 等待点麦克风…`;
+  head.title = '点一下复制全部日志';
+  debugEl.appendChild(head);
+
+  debugBody = document.createElement('div');
+  debugEl.appendChild(debugBody);
+
+  debugEl.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(debugEl.textContent);
+      head.textContent = '已复制到剪贴板 ✓';
+      setTimeout(() => {
+        head.textContent = `调试 ${APP_VERSION} · ${navigator.onLine ? '在线' : '离线'}`;
+      }, 900);
+    } catch { /* 忽略 */ }
+  });
+
+  document.body.appendChild(debugEl);
+}
 
 function traceLine(side, event, detail) {
   if (!DEBUG) return;
-  if (!debugEl) {
-    debugEl = document.createElement('div');
-    debugEl.id = 'debugPanel';
-    debugEl.style.cssText = [
-      'position:fixed', 'left:0', 'right:0', 'top:0', 'z-index:200',
-      'max-height:38vh', 'overflow:auto', 'background:rgba(0,0,0,.88)',
-      'color:#7dd3fc', 'font:11px/1.45 ui-monospace,Menlo,monospace',
-      'padding:calc(6px + env(safe-area-inset-top)) 10px 8px',
-      'white-space:pre-wrap', 'border-bottom:1px solid #164e63',
-    ].join(';');
-    debugEl.title = '点一下复制全部日志';
-    debugEl.addEventListener('click', async () => {
-      const text = debugEl.textContent;
-      try {
-        await navigator.clipboard.writeText(text);
-        debugEl.style.color = '#86efac';
-        setTimeout(() => { debugEl.style.color = '#7dd3fc'; }, 300);
-      } catch { /* 忽略 */ }
-    });
-    const hint = document.createElement('div');
-    hint.textContent = '调试日志（点一下复制）';
-    hint.style.cssText = 'position:sticky;top:0;color:#38bdf8;font-weight:600;padding-bottom:4px';
-    debugEl.appendChild(hint);
-    document.body.appendChild(debugEl);
-  }
+  ensureDebugPanel();
   const t = new Date().toISOString().slice(11, 23);
-  debugEl.appendChild(document.createTextNode(`${t} ${side} ${event} ${detail}\n`));
+  debugBody.appendChild(document.createTextNode(`${t} ${side} ${event} ${detail}\n`));
   debugEl.scrollTop = debugEl.scrollHeight;
-  while (debugEl.childNodes.length > 80) debugEl.removeChild(debugEl.childNodes[1]);
+  while (debugBody.childNodes.length > 60) debugBody.removeChild(debugBody.firstChild);
 }
 
 /* ---------------- 小工具 ---------------- */
@@ -697,7 +712,7 @@ function openSettingsSheet() {
       <button class="ghost" id="clearCache" style="flex:1;height:44px;border:1px solid var(--line);border-radius:12px">清空翻译缓存</button>
       <button class="ghost" id="clearAll" style="flex:1;height:44px;border:1px solid rgba(251,113,133,.4);color:var(--danger);border-radius:12px">清空对话</button>
     </div>
-    <p class="field-note" style="margin-top:14px;text-align:center">双人对译 v1.0 · 本地优先 · 免费引擎</p>`;
+    <p class="field-note" style="margin-top:14px;text-align:center">双人对译 ${APP_VERSION} · 本地优先 · 免费引擎</p>`;
 
   openSheet('设置', html, (root) => {
     $$('[data-pick]', root).forEach((btn) => {
@@ -888,7 +903,10 @@ function boot() {
   loadTurns();
   applyPrefs();
   bind();
-  updateOnline();
+  ensureDebugPanel();
+  // iOS 上 navigator.onLine 启动瞬间可能误报离线，别据此显示横幅；
+  // 只认真实发生的 offline 事件和翻译失败。
+  setOfflineBanner(false);
   renderAllButLive();
 
   if (new URLSearchParams(location.search).has('demo')) seedDemo();

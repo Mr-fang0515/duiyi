@@ -1,5 +1,5 @@
 // sw.js —�?应用外壳缓存。断网也能打开界面、看历史、用常用语�?// 翻译与语音识别需要联网，这里不做拦截（避免缓存住错误结果）�?
-const VERSION = 'v1.0.2';
+const VERSION = 'v1.0.3';
 const CACHE = `shuangren-duiyi-${VERSION}`;
 
 const ASSETS = [
