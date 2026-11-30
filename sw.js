@@ -1,5 +1,7 @@
-// sw.js —�?应用外壳缓存。断网也能打开界面、看历史、用常用语�?// 翻译与语音识别需要联网，这里不做拦截（避免缓存住错误结果）�?
-const VERSION = 'v1.0.4';
+// sw.js —— 应用外壳缓存。断网也能打开界面、看历史、用常用语。
+// 翻译与语音识别需要联网，这里不做拦截（避免缓存住错误结果）。
+
+const VERSION = 'v1.0.5';
 const CACHE = `shuangren-duiyi-${VERSION}`;
 
 const ASSETS = [
@@ -41,8 +43,10 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return; // 翻译接口走网络，不缓�?
-  // 页面导航：网络优先，断网回落缓存的首�?  if (req.mode === 'navigate') {
+  if (url.origin !== self.location.origin) return; // 翻译接口走网络，不缓存
+
+  // 页面导航：网络优先，断网回落缓存的首页
+  if (req.mode === 'navigate') {
     event.respondWith((async () => {
       try {
         const fresh = await fetch(req);
@@ -57,7 +61,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 静态资源：缓存优先，后台静默更�?  event.respondWith((async () => {
+  // 静态资源：缓存优先，后台静默更新
+  event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const cached = await cache.match(req);
     if (cached) {

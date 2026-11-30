@@ -561,6 +561,11 @@ body.face-to-face .panel-b {
   background: linear-gradient(90deg, #fcd34d, #fbbf24);
 }
 
+/* hidden 属性优先级得压过 display:flex，否则离线条永远显示 */
+.offline-bar[hidden] {
+  display: none;
+}
+
 .offline-bar span {
   flex: 1 1 auto;
   line-height: 1.3;
