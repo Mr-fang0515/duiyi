@@ -1,6 +1,4 @@
-// app.js —— 界面与流程编排。
-// 面对面双向：每侧一个大麦克风，说完自动断句 → 翻译 → 在另一侧显示并朗读。
-
+// app.js —�?界面与流程编排�?// 面对面双向：每侧一个大麦克风，说完自动断句 �?翻译 �?在另一侧显示并朗读�?
 import { LANGS, langByCode, isTranslatable, tidy } from './core.js';
 import { translate, clearTranslationCache } from './translate.js';
 import { SpeechEngine, asrSupported, bindVisibilityStop } from './asr.js';
@@ -34,17 +32,16 @@ const engines = { A: new SpeechEngine(), B: new SpeechEngine() };
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-/* ---------------- 调试日志（?debug=1 打开） ---------------- */
+/* ---------------- 调试日志�?debug=1 打开�?---------------- */
 
-const APP_VERSION = 'v1.0.3';
+const APP_VERSION = 'v1.0.4';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugBody = null;
 
 function ensureDebugPanel() {
   if (!DEBUG || debugEl) return;
-  // 调试模式下把离线条拿掉，避免面板和它叠在一起
-  document.getElementById('offlineBar')?.remove();
+  // 调试模式下把离线条拿掉，避免面板和它叠在一�?  document.getElementById('offlineBar')?.remove();
   debugEl = document.createElement('div');
   debugEl.id = 'debugPanel';
   debugEl.style.cssText = [
@@ -59,7 +56,7 @@ function ensureDebugPanel() {
   head.id = 'debugHead';
   head.style.cssText = 'color:#38bdf8;font-weight:600;padding-bottom:3px';
   head.textContent = `调试 ${APP_VERSION} · ${navigator.onLine ? '在线' : '离线'} · 等待点麦克风…`;
-  head.title = '点一下复制全部日志';
+  head.title = '点一下复制全部日�?;
   debugEl.appendChild(head);
 
   debugBody = document.createElement('div');
@@ -68,7 +65,7 @@ function ensureDebugPanel() {
   debugEl.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(debugEl.textContent);
-      head.textContent = '已复制到剪贴板 ✓';
+      head.textContent = '已复制到剪贴�?�?;
       setTimeout(() => {
         head.textContent = `调试 ${APP_VERSION} · ${navigator.onLine ? '在线' : '离线'}`;
       }, 900);
@@ -87,7 +84,7 @@ function traceLine(side, event, detail) {
   while (debugBody.childNodes.length > 60) debugBody.removeChild(debugBody.firstChild);
 }
 
-/* ---------------- 小工具 ---------------- */
+/* ---------------- 小工�?---------------- */
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -100,11 +97,11 @@ const otherSide = (side) => (side === 'A' ? 'B' : 'A');
 const prefKeyOf = (side) => (side === 'A' ? 'langA' : 'langB');
 const clock = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 
-/** http 环境下没有 clipboard API，用隐藏 textarea 兜底。 */
+/** http 环境下没�?clipboard API，用隐藏 textarea 兜底�?*/
 function copyText(text) {
   if (navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(text).then(
-      () => toast('已复制'),
+      () => toast('已复�?),
       () => toast('复制失败'),
     );
     return;
@@ -118,13 +115,13 @@ function copyText(text) {
     ta.select();
     document.execCommand('copy');
     ta.remove();
-    toast('已复制');
+    toast('已复�?);
   } catch {
     toast('复制失败');
   }
 }
 
-/* ---------------- 持久化 ---------------- */
+/* ---------------- 持久�?---------------- */
 
 function loadPrefs() {
   try {
@@ -144,7 +141,7 @@ function loadPrefs() {
 function savePrefs() {
   try {
     localStorage.setItem(PREF_KEY, JSON.stringify(state.prefs));
-  } catch { /* 隐私模式下忽略 */ }
+  } catch { /* 隐私模式下忽�?*/ }
 }
 
 function loadTurns() {
@@ -201,7 +198,7 @@ function turnHtml(turn, panelLang) {
   let cls = 'msg';
 
   if (isPending) {
-    main = '翻译中…';
+    main = '翻译中�?;
     sub = turn.text;
     cls += ' is-pending';
   } else if (isError) {
@@ -236,13 +233,13 @@ function emptyHtml(side) {
   const theirs = langByCode(langOf('B'));
   if (side === 'A') {
     return `<div class="msg is-guide">
-      <div class="msg-main">把手机放在两人中间</div>
-      <div class="msg-sub">点下面这个麦克风说${esc(mine.label)}，说完停顿一下；译文会出现在上半屏，并自动念给对方听。</div>
+      <div class="msg-main">把手机放在两人中�?/div>
+      <div class="msg-sub">点下面这个麦克风�?{esc(mine.label)}，说完停顿一下；译文会出现在上半屏，并自动念给对方听�?/div>
     </div>`;
   }
   return `<div class="msg is-guide">
     <div class="msg-main">对方的话会翻译到这里</div>
-    <div class="msg-sub">点上面这个麦克风，请对方说${esc(theirs.label)}。</div>
+    <div class="msg-sub">点上面这个麦克风，请对方�?{esc(theirs.label)}�?/div>
   </div>`;
 }
 
@@ -253,8 +250,7 @@ function renderPanel(side) {
   const keepTop = stream.scrollTop;
   const lang = langOf(side);
   const hasTurns = state.turns.length > 0;
-  // 空状态下给两侧各自的引导，避免中间大片留白
-  stream.innerHTML = hasTurns
+  // 空状态下给两侧各自的引导，避免中间大片留�?  stream.innerHTML = hasTurns
     ? state.turns.map((t) => turnHtml(t, lang)).join('')
     : emptyHtml(side);
   if (stick) stream.scrollTop = stream.scrollHeight;
@@ -274,7 +270,7 @@ function renderLive(side) {
   if (!node) {
     node = document.createElement('div');
     node.className = 'msg is-live';
-    node.innerHTML = '<div class="msg-main"></div><div class="msg-sub">识别中…</div>';
+    node.innerHTML = '<div class="msg-main"></div><div class="msg-sub">识别中�?/div>';
     stream.appendChild(node);
   }
   $('.msg-main', node).textContent = text;
@@ -286,7 +282,7 @@ function renderAllButLive() {
   renderPanel('B');
 }
 
-/* ---------------- 状态应用 ---------------- */
+/* ---------------- 状态应�?---------------- */
 
 function applyPrefs() {
   document.body.classList.toggle('big-text', Boolean(state.prefs.bigText));
@@ -301,7 +297,7 @@ function applyPrefs() {
     if (nameEl) nameEl.textContent = lang.label;
     const hint = $(`[data-hint="${side}"]`);
     if (hint && !state.listening[side]) {
-      hint.textContent = side === 'A' ? '点麦克风，说你的话' : '点麦克风，让对方说话';
+      hint.textContent = side === 'A' ? '点麦克风，说你的�? : '点麦克风，让对方说话';
     }
   }
 }
@@ -313,12 +309,17 @@ function setListening(side, on) {
   const hint = $(`[data-hint="${side}"]`);
   panel?.classList.toggle('is-listening', on);
   mic?.classList.toggle('is-listening', on);
-  mic?.setAttribute('aria-label', on ? '停止录音' : '开始说话');
+  mic?.setAttribute('aria-label', on ? '停止录音' : '开始说�?);
   if (hint) {
-    if (on) hint.textContent = '正在听，请说话…（说完停顿一下会自动翻译）';
-    else hint.textContent = side === 'A' ? '点麦克风，说你的话' : '点麦克风，让对方说话';
+    if (on) hint.textContent = '正在打开麦克风�?;
+    else hint.textContent = side === 'A' ? '点麦克风，说你的�? : '点麦克风，让对方说话';
   }
   if (!on) state.live[side] = '';
+}
+
+function setHint(side, text) {
+  const hint = $(`[data-hint="${side}"]`);
+  if (hint) hint.textContent = text;
 }
 
 function setBusy(side, on) {
@@ -334,7 +335,7 @@ function stopAllListening(except = null) {
   }
 }
 
-/* ---------------- 翻译主流程 ---------------- */
+/* ---------------- 翻译主流�?---------------- */
 
 async function runTranslation(turn) {
   turn.status = 'pending';
@@ -397,7 +398,7 @@ async function handleUtterance(side, raw) {
 
 function startListening(side) {
   if (!asrSupported) {
-    toast('这个浏览器不支持语音识别，用键盘输入吧');
+    toast('这个浏览器不支持语音识别，用键盘输入�?);
     openKeyboardSheet(side);
     return;
   }
@@ -406,7 +407,13 @@ function startListening(side) {
   stopAllListening(side);
   const lang = langOf(side);
   setListening(side, true);
-  engines[side].onTrace = (event, detail) => traceLine(side, event, detail);
+  // iOS �?start() 到真正开麦有�?1 秒，先别骗人�?请说�?
+  setHint(side, '正在打开麦克风�?);
+  engines[side].onTrace = (event, detail) => {
+    traceLine(side, event, detail);
+    if (event === 'onstart') setHint(side, '请说�?);
+    if (event === 'respawn') setHint(side, '麦克风断开了，正在重连�?);
+  };
   try {
     engines[side].start({
       lang,
@@ -434,7 +441,7 @@ function startListening(side) {
     });
   } catch (err) {
     setListening(side, false);
-    toast(err.message || '无法开始录音');
+    toast(err.message || '无法开始录�?);
   }
 }
 
@@ -445,7 +452,7 @@ function onMicTap(side) {
     engine.stop();
     return;
   }
-  // 引擎和界面状态可能不同步（比如 iOS 后台把会话掐了），先归零再开
+  // 引擎和界面状态可能不同步（比�?iOS 后台把会话掐了），先归零再开
   if (state.listening[side]) setListening(side, false);
   startListening(side);
 }
@@ -488,7 +495,7 @@ function setLang(side, code) {
 
 function openLangSheet(side, returnToSettings = false) {
   const cur = langOf(side);
-  const html = `<p class="field-note">选择这一侧「说话 + 显示」的语言</p>
+  const html = `<p class="field-note">选择这一侧「说�?+ 显示」的语言</p>
     <div class="lang-grid">
       ${LANGS.map((l) => `<button class="lang-opt ${l.code === cur ? 'is-current' : ''}" data-lang="${l.code}">
         <span class="badge">${esc(l.short)}</span><span>${esc(l.label)}</span>
@@ -509,12 +516,12 @@ function openLangSheet(side, returnToSettings = false) {
 
 function openKeyboardSheet(side) {
   const lang = langByCode(langOf(side));
-  const html = `<textarea class="search" id="kbText" rows="3" placeholder="输入${esc(lang.label)}文字…"></textarea>
+  const html = `<textarea class="search" id="kbText" rows="3" placeholder="输入${esc(lang.label)}文字�?></textarea>
     <div style="display:flex;gap:8px;margin-top:12px">
-      <button class="solid" id="kbSend" style="flex:1">翻译并朗读</button>
+      <button class="solid" id="kbSend" style="flex:1">翻译并朗�?/button>
       <button class="ghost" data-close="1" style="width:auto;padding:0 16px;border:1px solid var(--line);border-radius:999px">取消</button>
     </div>
-    <p class="field-note" style="margin-top:10px">适合对方说话太快、或环境太吵的时刻。</p>`;
+    <p class="field-note" style="margin-top:10px">适合对方说话太快、或环境太吵的时刻�?/p>`;
   openSheet('键盘输入', html, (root) => {
     const area = $('#kbText', root);
     setTimeout(() => area?.focus(), 120);
@@ -527,7 +534,7 @@ function openKeyboardSheet(side) {
   });
 }
 
-/* ---------------- 常用语 ---------------- */
+/* ---------------- 常用�?---------------- */
 
 let phraseLang = 'en';
 let phraseCat = 'all';
@@ -543,19 +550,19 @@ function openPhraseSheet(side) {
   phraseCat = 'all';
   phraseQuery = '';
 
-  const html = `<input class="search" id="phSearch" type="search" placeholder="搜索中文或目标语言…">
+  const html = `<input class="search" id="phSearch" type="search" placeholder="搜索中文或目标语言�?>
     <div class="cat-row" id="phCats"></div>
     <div class="phrase-lang-row" id="phLangs"></div>
     <div id="phList"></div>
-    <p class="field-note" style="margin-top:14px">离线可用：点任意一条进入大字模式，把屏幕直接给对方看。</p>`;
+    <p class="field-note" style="margin-top:14px">离线可用：点任意一条进入大字模式，把屏幕直接给对方看�?/p>`;
 
-  openSheet('离线常用语', html, (root) => {
+  openSheet('离线常用�?, html, (root) => {
     const list = $('#phList', root);
     const cats = $('#phCats', root);
     const langs = $('#phLangs', root);
 
     const paint = () => {
-      cats.innerHTML = [{ id: 'all', label: '全部', icon: '✦' }, ...PHRASE_CATEGORIES]
+      cats.innerHTML = [{ id: 'all', label: '全部', icon: '�? }, ...PHRASE_CATEGORIES]
         .map((c) => `<button class="cat ${c.id === phraseCat ? 'is-on' : ''}" data-cat="${c.id}">${c.icon} ${esc(c.label)}</button>`)
         .join('');
       langs.innerHTML = PHRASE_LANGS.map((l) => `<button class="phrase-lang ${l === phraseLang ? 'is-on' : ''}" data-plang="${l}">${PHRASE_LANG_LABEL[l]}</button>`).join('');
@@ -601,7 +608,7 @@ function openPhraseSheet(side) {
   });
 }
 
-/* ---------------- 大字卡 ---------------- */
+/* ---------------- 大字�?---------------- */
 
 let bigCard = { text: '', lang: 'en' };
 
@@ -622,7 +629,7 @@ function closeBigCard() {
 
 function openHistorySheet() {
   if (!state.turns.length) {
-    openSheet('历史记录', '<p class="empty">还没有对话记录</p>');
+    openSheet('历史记录', '<p class="empty">还没有对话记�?/p>');
     return;
   }
   const rows = state.turns.slice().reverse().map((t) => {
@@ -630,7 +637,7 @@ function openHistorySheet() {
     return `<div class="phrase-item" style="align-items:flex-start">
       <span class="p-zh">
         <b>${esc(t.text)}</b>
-        <small>${esc(t.translated || '（未翻译）')}</small>
+        <small>${esc(t.translated || '（未翻译�?)}</small>
         <small style="color:var(--faint)">${lang.short} · ${clock(t.ts)}</small>
       </span>
       <button class="p-act" data-act="hist-speak" data-id="${t.id}"><svg class="ico"><use href="#i-speaker"/></svg></button>
@@ -654,7 +661,7 @@ function openHistorySheet() {
       saveTurns();
       renderAllButLive();
       closeSheet();
-      toast('历史已清空');
+      toast('历史已清�?);
     });
   });
 }
@@ -668,22 +675,22 @@ function openSettingsSheet() {
   const html = `
     <div class="field" data-row="langA">
       <div><div class="field-label">我的语言</div><div class="field-note">下半屏，你说话用</div></div>
-      <button class="field-value" data-pick="A">${esc(a.label)} ›</button>
+      <button class="field-value" data-pick="A">${esc(a.label)} �?/button>
     </div>
     <div class="field" data-row="langB">
-      <div><div class="field-label">对方语言</div><div class="field-note">上半屏，对方说话用</div></div>
-      <button class="field-value" data-pick="B">${esc(b.label)} ›</button>
+      <div><div class="field-label">对方语言</div><div class="field-note">上半屏，对方说话�?/div></div>
+      <button class="field-value" data-pick="B">${esc(b.label)} �?/button>
     </div>
     <div class="field">
-      <div><div class="field-label">对坐模式</div><div class="field-note">上半屏旋转 180°，方便对面的人看</div></div>
+      <div><div class="field-label">对坐模式</div><div class="field-note">上半屏旋�?180°，方便对面的人看</div></div>
       <button class="switch ${p.faceToFace ? 'is-on' : ''}" data-toggle="faceToFace" aria-label="对坐模式"></button>
     </div>
     <div class="field">
-      <div><div class="field-label">自动朗读</div><div class="field-note">翻译完直接用系统语音念出来</div></div>
+      <div><div class="field-label">自动朗读</div><div class="field-note">翻译完直接用系统语音念出�?/div></div>
       <button class="switch ${p.autoSpeak ? 'is-on' : ''}" data-toggle="autoSpeak" aria-label="自动朗读"></button>
     </div>
     <div class="field">
-      <div><div class="field-label">朗读语速</div><div class="field-note" id="rateNote">${p.rate.toFixed(2)}×</div></div>
+      <div><div class="field-label">朗读语�?/div><div class="field-note" id="rateNote">${p.rate.toFixed(2)}×</div></div>
       <input class="slider" type="range" min="0.7" max="1.3" step="0.05" value="${p.rate}" id="rateSlider">
     </div>
     <div class="field">
@@ -695,16 +702,16 @@ function openSettingsSheet() {
     <div class="field">
       <div>
         <div class="field-label">翻译引擎</div>
-        <div class="field-note">浏览器内置翻译 → Google → MyMemory，自动降级</div>
+        <div class="field-note">浏览器内置翻�?�?Google �?MyMemory，自动降�?/div>
       </div>
     </div>
     <div class="field">
       <div>
         <div class="field-label">语音识别</div>
-        <div class="field-note">${asrSupported ? '可用' : '当前浏览器不支持，请用键盘输入'}${isIOS ? ' · iOS 由 Safari 提供，需联网' : ''}</div>
+        <div class="field-note">${asrSupported ? '可用' : '当前浏览器不支持，请用键盘输�?}${isIOS ? ' · iOS �?Safari 提供，需联网' : ''}</div>
       </div>
     </div>
-    ${isIOS && !window.navigator.standalone ? `<div class="field"><div><div class="field-label">装到主屏幕</div><div class="field-note">Safari 点「分享」→「添加到主屏幕」，之后像 App 一样打开</div></div></div>` : ''}
+    ${isIOS && !window.navigator.standalone ? `<div class="field"><div><div class="field-label">装到主屏�?/div><div class="field-note">Safari 点「分享」→「添加到主屏幕」，之后�?App 一样打开</div></div></div>` : ''}
     <div class="field">
       <div><div class="field-label">隐私</div><div class="field-note">对话只存在本机，不上传服务器</div></div>
     </div>
@@ -742,7 +749,7 @@ function openSettingsSheet() {
 
     $('#clearCache', root)?.addEventListener('click', () => {
       clearTranslationCache();
-      toast('翻译缓存已清空');
+      toast('翻译缓存已清�?);
     });
 
     $('#clearAll', root)?.addEventListener('click', () => {
@@ -750,7 +757,7 @@ function openSettingsSheet() {
       saveTurns();
       renderAllButLive();
       closeSheet();
-      toast('对话已清空');
+      toast('对话已清�?);
     });
   });
 }
@@ -782,14 +789,14 @@ function bind() {
     stopAllListening();
     applyPrefs();
     renderAllButLive();
-    toast(`${langByCode(state.prefs.langA).short} ⇄ ${langByCode(state.prefs.langB).short}`);
+    toast(`${langByCode(state.prefs.langA).short} �?${langByCode(state.prefs.langB).short}`);
   });
 
   $('#faceBtn')?.addEventListener('click', () => {
     state.prefs.faceToFace = !state.prefs.faceToFace;
     savePrefs();
     applyPrefs();
-    toast(state.prefs.faceToFace ? '对坐模式：上半屏朝向对方' : '对坐模式已关闭');
+    toast(state.prefs.faceToFace ? '对坐模式：上半屏朝向对方' : '对坐模式已关�?);
   });
 
   $('#histBtn')?.addEventListener('click', openHistorySheet);
@@ -805,8 +812,7 @@ function bind() {
     if (!sheet.hidden) closeSheet();
   });
 
-  // 对话流里的按钮
-  for (const side of ['A', 'B']) {
+  // 对话流里的按�?  for (const side of ['A', 'B']) {
     const stream = $(`[data-stream="${side}"]`);
     if (!stream) continue;
 
@@ -844,8 +850,7 @@ function bind() {
     });
   }
 
-  // 大字卡
-  $('#bcSpeak')?.addEventListener('click', (e) => {
+  // 大字�?  $('#bcSpeak')?.addEventListener('click', (e) => {
     e.stopPropagation();
     speak(bigCard.text, bigCard.lang, { rate: state.prefs.rate });
   });
@@ -857,8 +862,7 @@ function bind() {
     if (e.target.id === 'bigcard') closeBigCard();
   });
 
-  // 离线条
-  $('#offlinePhraseBtn')?.addEventListener('click', () => openPhraseSheet('B'));
+  // 离线�?  $('#offlinePhraseBtn')?.addEventListener('click', () => openPhraseSheet('B'));
 
   // 首次触摸解锁 iOS 音频
   document.addEventListener('pointerdown', () => primeAudio(), { once: true });
@@ -891,7 +895,7 @@ function seedDemo() {
     },
     {
       id: uid(), side: 'B', fromLang: 'en-US', toLang: 'zh-CN',
-      text: 'Yes, go straight and turn left at the corner.', translated: '有的，直走然后在拐角左转。',
+      text: 'Yes, go straight and turn left at the corner.', translated: '有的，直走然后在拐角左转�?,
       status: 'ok', ts: now - 30000, provider: 'google', error: '',
     },
   ];
@@ -904,9 +908,7 @@ function boot() {
   applyPrefs();
   bind();
   ensureDebugPanel();
-  // iOS 上 navigator.onLine 启动瞬间可能误报离线，别据此显示横幅；
-  // 只认真实发生的 offline 事件和翻译失败。
-  setOfflineBanner(false);
+  // iOS �?navigator.onLine 启动瞬间可能误报离线，别据此显示横幅�?  // 只认真实发生�?offline 事件和翻译失败�?  setOfflineBanner(false);
   renderAllButLive();
 
   if (new URLSearchParams(location.search).has('demo')) seedDemo();
@@ -918,7 +920,7 @@ function boot() {
   }
 
   if (!asrSupported) {
-    setTimeout(() => toast('当前浏览器不支持语音识别，可用键盘输入或常用语'), 1200);
+    setTimeout(() => toast('当前浏览器不支持语音识别，可用键盘输入或常用�?), 1200);
   }
 
   try {
