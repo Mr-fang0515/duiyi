@@ -36,7 +36,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.2';
+const APP_VERSION = 'v1.1.3';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugHeadEl = null;
@@ -1068,7 +1068,7 @@ function bind() {
     live.speak = !live.speak;
     if (live.speak) primeAudio();   // 在用户手势里解锁朗读
     updateLiveUI();
-    toast(live.speak ? '每句译文会自动朗读' : '已关闭朗读');
+    toast(live.speak ? '已开启朗读：戴耳机可避免手机收到自己的声音' : '已关闭朗读');
   });
   const liveBody = $('#liveBody');
   liveBody?.addEventListener('scroll', () => {
