@@ -1045,6 +1045,31 @@ body.face-to-face .panel-b {
   font-size: 14px;
 }
 
+/* 听译语言一键互换 */
+.live-swap {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--dim);
+  background: var(--card);
+  border: 1px solid var(--line);
+  transition: transform 0.18s ease, background 0.15s ease;
+}
+
+.live-swap:active {
+  background: var(--card-2);
+  color: var(--ink);
+  transform: rotate(180deg);
+}
+
+.live-swap .ico {
+  width: 17px;
+  height: 17px;
+}
+
 .live-body {
   flex: 1 1 auto;
   min-height: 0;

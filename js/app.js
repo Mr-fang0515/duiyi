@@ -37,7 +37,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.5';
+const APP_VERSION = 'v1.1.6';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugHeadEl = null;
@@ -883,6 +883,8 @@ function renderLiveList() {
   if (stick) body.scrollTop = body.scrollHeight;
 }
 
+const liveChipName = (code) => langByCode(code).label.replace('（普通话）', '').split(' ')[0];
+
 function updateLiveUI() {
   $('#liveMode')?.classList.toggle('is-listening', live.on);
 
@@ -899,11 +901,10 @@ function updateLiveUI() {
         : '正在听…说一句翻一句（切到后台会停）')
       : '需联网 · 会持续占用麦克风，建议插着电用';
   }
-  const chipName = (code) => langByCode(code).label.replace('（普通话）', '').split(' ')[0];
   const srcBtn = $('#liveSrcBtn');
-  if (srcBtn) srcBtn.textContent = chipName(live.src || state.prefs.langA);
+  if (srcBtn) srcBtn.textContent = liveChipName(live.src || state.prefs.langA);
   const dstBtn = $('#liveDstBtn');
-  if (dstBtn) dstBtn.textContent = chipName(live.dst || state.prefs.langB);
+  if (dstBtn) dstBtn.textContent = liveChipName(live.dst || state.prefs.langB);
   $('#liveSpeakBtn')?.classList.toggle('is-on', live.speak);
 }
 
@@ -998,7 +999,7 @@ function handleLiveSegment(text) {
   live.queue = live.queue.then(() => translateLiveItem(item));
 }
 
-function startLive() {
+function startLive({ keep = false } = {}) {
   if (live.src === live.dst) {
     toast('听译的两种语言不能相同');
     return;
@@ -1010,10 +1011,12 @@ function startLive() {
   clearTimeout(live.speakTimer);
   live.speakTimer = null;
   live.speaking = false;
-  live.items = [];
-  live.interim = '';
-  live.seq = 0;
-  renderLiveList();
+  if (!keep) {
+    live.items = [];
+    live.interim = '';
+    live.seq = 0;
+    renderLiveList();
+  }
 
   try {
     live.engine.start({
@@ -1040,6 +1043,25 @@ function startLive() {
     toast(err.message || '无法开始听译');
     live.on = false;
     updateLiveUI();
+  }
+}
+
+/** 一键互换：中文→英语 变成 英语→中文。正在听的话自动用新语言重启识别，已有字幕保留。 */
+function swapLiveLangs() {
+  if (!live.src || !live.dst) {
+    live.src = live.src || state.prefs.langA;
+    live.dst = live.dst || state.prefs.langB;
+  }
+  const tmp = live.src;
+  live.src = live.dst;
+  live.dst = tmp;
+
+  updateLiveUI();
+  toast(`${liveChipName(live.src)} → ${liveChipName(live.dst)}`);
+
+  if (live.engine.listening) {
+    live.engine.stop('user');
+    setTimeout(() => startLive({ keep: true }), 280);
   }
 }
 
@@ -1072,7 +1094,7 @@ function pickLiveLang(which) {
         updateLiveUI();
         if (live.engine.listening) {
           live.engine.stop('user');
-          setTimeout(startLive, 260);
+          setTimeout(() => startLive({ keep: true }), 280);
         }
       });
     });
@@ -1125,6 +1147,7 @@ function bind() {
   $('#liveToggle')?.addEventListener('click', toggleLive);
   $('#liveSrcBtn')?.addEventListener('click', () => pickLiveLang('src'));
   $('#liveDstBtn')?.addEventListener('click', () => pickLiveLang('dst'));
+  $('#liveSwapBtn')?.addEventListener('click', swapLiveLangs);
   $('#liveSpeakBtn')?.addEventListener('click', () => {
     live.speak = !live.speak;
     if (live.speak) {
