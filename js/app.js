@@ -37,7 +37,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.6';
+const APP_VERSION = 'v1.1.7';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugHeadEl = null;
@@ -851,6 +851,7 @@ const live = {
   speaking: false,   // 正在朗读：这期间收到的识别结果一律丢弃，防自我循环
   ttsEndedAt: 0,     // 上一次朗读结束的时间，用来丢掉回声尾巴
   speakTimer: null,  // 停顿 3 秒后朗读的计时器
+  pendingRestart: false,
   items: [],
   interim: '',
   queue: Promise.resolve(),
@@ -1029,12 +1030,19 @@ function startLive({ keep = false } = {}) {
       },
       onState: (s) => {
         live.on = s === 'listening';
+        if (live.on) live.pendingRestart = false;
         if (!live.on) live.interim = '';
         updateLiveUI();
         renderLiveList();
       },
-      onError: (err) => {
-        toast(err.message);
+      onError: (err, code) => {
+        // 换语言后的自动重启失败（iOS 不允许无手势重开麦）：引导用户点一下
+        if (live.pendingRestart && (code === 'needrestart' || code === 'needtap' || code === 'fatal')) {
+          toast('语言已切换，请点「开始听译」继续');
+        } else {
+          toast(err.message);
+        }
+        live.pendingRestart = false;
         live.on = false;
         updateLiveUI();
       },
@@ -1060,8 +1068,9 @@ function swapLiveLangs() {
   toast(`${liveChipName(live.src)} → ${liveChipName(live.dst)}`);
 
   if (live.engine.listening) {
+    live.pendingRestart = true;
     live.engine.stop('user');
-    setTimeout(() => startLive({ keep: true }), 280);
+    setTimeout(() => startLive({ keep: true }), 700);
   }
 }
 
@@ -1093,8 +1102,9 @@ function pickLiveLang(which) {
         closeSheet();
         updateLiveUI();
         if (live.engine.listening) {
+          live.pendingRestart = true;
           live.engine.stop('user');
-          setTimeout(() => startLive({ keep: true }), 280);
+          setTimeout(() => startLive({ keep: true }), 700);
         }
       });
     });

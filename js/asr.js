@@ -21,7 +21,7 @@ const FIRST_SPEECH_MS = 12000;   // 单句模式下，点完麦克风允许多�
 const MAX_RESTARTS = 40;         // 单句模式：防止无限重启
 const MAX_SILENT_RESTARTS = 3;   // 单句模式：还没开口时的重连次数上限（每次重连 iOS 会响一声）
 const LIVE_MAX_RESTARTS = 400;   // 连续模式：允许频繁续接
-const LIVE_QUICK_END_LIMIT = 4;  // 连续模式：连续多次"秒断"就认为环境有问题
+const LIVE_QUICK_END_LIMIT = 5;  // 连续模式：连续多次"还没开起来就断"才认为被系统拦了
 
 export class SpeechEngine {
   constructor() {
@@ -140,6 +140,7 @@ export class SpeechEngine {
     const stale = () => token !== this.session;
     this._trace('spawn', `#${token} ${this.mode}`);
     this.spawnedAt = Date.now();
+    this.spawnStarted = false;
 
     let rec;
     try {
@@ -225,10 +226,16 @@ export class SpeechEngine {
       // 连续模式：被系统断流就接着听，不产出任何结果
       if (this.mode === 'continuous') {
         const lived = Date.now() - this.spawnedAt;
-        if (lived < 600) this.quickEnds += 1;
-        if (this.quickEnds >= LIVE_QUICK_END_LIMIT) {
-          this._fail('连续听译反复被系统中断，请重新开始', 'fatal');
-          return;
+        // 只有"根本没开起来"才计秒断；正常说过一段再断的，不算异常
+        if (!this.spawnStarted && lived < 900) {
+          this.quickEnds += 1;
+          this._trace('quick-end', `n=${this.quickEnds}`);
+          if (this.quickEnds >= LIVE_QUICK_END_LIMIT) {
+            this._fail('麦克风被系统收回了，请点「开始听译」重试', 'needrestart');
+            return;
+          }
+        } else {
+          this.quickEnds = 0;
         }
         this._respawn();
         return;
@@ -247,6 +254,8 @@ export class SpeechEngine {
     rec.onstart = () => {
       if (stale()) return;
       this._trace('onstart');
+      this.spawnStarted = true;
+      this.quickEnds = 0;          // 这一轮真的开起来了，把"秒断"计数清零
       this._setState('listening');
     };
 
