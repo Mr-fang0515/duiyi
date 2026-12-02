@@ -37,7 +37,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.7';
+const APP_VERSION = 'v1.1.8';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugHeadEl = null;
@@ -851,7 +851,8 @@ const live = {
   speaking: false,   // 正在朗读：这期间收到的识别结果一律丢弃，防自我循环
   ttsEndedAt: 0,     // 上一次朗读结束的时间，用来丢掉回声尾巴
   speakTimer: null,  // 停顿 3 秒后朗读的计时器
-  pendingRestart: false,
+  activeSrc: null,   // 本次会话真正在用的方向（换语言不打断，停止后才生效）
+  activeDst: null,
   items: [],
   interim: '',
   queue: Promise.resolve(),
@@ -896,11 +897,18 @@ function updateLiveUI() {
   }
   const hint = $('#liveHint');
   if (hint) {
-    hint.textContent = live.on
-      ? (live.speak
+    const pending = live.on
+      && (live.src !== live.activeSrc || live.dst !== live.activeDst);
+    if (pending) {
+      hint.textContent = `本次仍是 ${liveChipName(live.activeSrc)} → ${liveChipName(live.activeDst)}；`
+        + `停止后重新开始即切换为 ${liveChipName(live.src)} → ${liveChipName(live.dst)}`;
+    } else if (live.on) {
+      hint.textContent = live.speak
         ? '正在听…对方停顿 3 秒后朗读，朗读时暂停识别'
-        : '正在听…说一句翻一句（切到后台会停）')
-      : '需联网 · 会持续占用麦克风，建议插着电用';
+        : '正在听…说一句翻一句（切到后台会停）';
+    } else {
+      hint.textContent = '需联网 · 会持续占用麦克风，建议插着电用';
+    }
   }
   const srcBtn = $('#liveSrcBtn');
   if (srcBtn) srcBtn.textContent = liveChipName(live.src || state.prefs.langA);
@@ -937,7 +945,7 @@ function closeLive() {
 
 async function translateLiveItem(item) {
   try {
-    const res = await translate(item.text, live.src, live.dst);
+    const res = await translate(item.text, live.activeSrc || live.src, live.activeDst || live.dst);
     item.translated = res.text;
     item.status = 'ok';
   } catch (err) {
@@ -969,7 +977,7 @@ function flushLiveSpeak() {
   const text = pending.map((it) => it.translated).join(' ');
   traceLine('LIVE', 'speak-batch', `${pending.length} 句`);
 
-  speak(text, live.dst, {
+  speak(text, live.activeDst || live.dst, {
     rate: state.prefs.rate,
     volume: 0.7,
     onstart: () => { live.speaking = true; },
@@ -1005,6 +1013,9 @@ function startLive({ keep = false } = {}) {
     toast('听译的两种语言不能相同');
     return;
   }
+  // 开麦这一刻锁定方向：之后再换语言也不打断本次会话，停止后才生效
+  live.activeSrc = live.src;
+  live.activeDst = live.dst;
   // 先停朗读再开麦：prime 在 stopSpeaking 后面才不会被立刻取消掉
   stopSpeaking();
   stopAllListening();
@@ -1021,7 +1032,7 @@ function startLive({ keep = false } = {}) {
 
   try {
     live.engine.start({
-      lang: live.src,
+      lang: live.activeSrc,
       mode: 'continuous',
       onSegment: handleLiveSegment,
       onInterim: (text) => {
@@ -1030,19 +1041,12 @@ function startLive({ keep = false } = {}) {
       },
       onState: (s) => {
         live.on = s === 'listening';
-        if (live.on) live.pendingRestart = false;
         if (!live.on) live.interim = '';
         updateLiveUI();
         renderLiveList();
       },
-      onError: (err, code) => {
-        // 换语言后的自动重启失败（iOS 不允许无手势重开麦）：引导用户点一下
-        if (live.pendingRestart && (code === 'needrestart' || code === 'needtap' || code === 'fatal')) {
-          toast('语言已切换，请点「开始听译」继续');
-        } else {
-          toast(err.message);
-        }
-        live.pendingRestart = false;
+      onError: (err) => {
+        toast(err.message);
         live.on = false;
         updateLiveUI();
       },
@@ -1054,7 +1058,10 @@ function startLive({ keep = false } = {}) {
   }
 }
 
-/** 一键互换：中文→英语 变成 英语→中文。正在听的话自动用新语言重启识别，已有字幕保留。 */
+/**
+ * 一键互换：中文→英语 变成 英语→中文。
+ * 正在听的时候**不打断识别**——本次会话仍按原方向继续，停止后重新开始才切换。
+ */
 function swapLiveLangs() {
   if (!live.src || !live.dst) {
     live.src = live.src || state.prefs.langA;
@@ -1065,12 +1072,10 @@ function swapLiveLangs() {
   live.dst = tmp;
 
   updateLiveUI();
-  toast(`${liveChipName(live.src)} → ${liveChipName(live.dst)}`);
-
   if (live.engine.listening) {
-    live.pendingRestart = true;
-    live.engine.stop('user');
-    setTimeout(() => startLive({ keep: true }), 700);
+    toast(`已设为 ${liveChipName(live.src)} → ${liveChipName(live.dst)}，停止后重新开始生效`, 3000);
+  } else {
+    toast(`${liveChipName(live.src)} → ${liveChipName(live.dst)}`);
   }
 }
 
@@ -1101,10 +1106,9 @@ function pickLiveLang(which) {
         }
         closeSheet();
         updateLiveUI();
+        // 同样不打断正在进行的听译：新方向等停止后重新开始才生效
         if (live.engine.listening) {
-          live.pendingRestart = true;
-          live.engine.stop('user');
-          setTimeout(() => startLive({ keep: true }), 700);
+          toast(`已设为 ${liveChipName(live.src)} → ${liveChipName(live.dst)}，停止后重新开始生效`, 3000);
         }
       });
     });
