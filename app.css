@@ -1103,9 +1103,24 @@ body.face-to-face .panel-b {
 }
 
 .live-row {
+  position: relative;
   padding-left: 12px;
   border-left: 2px solid rgba(56, 189, 248, 0.45);
   animation: rise 0.2s ease both;
+}
+
+/* 双向模式：反向（对方语言→我的语言）用紫色区分 */
+.live-row.is-rev {
+  border-left-color: rgba(167, 139, 250, 0.55);
+}
+
+.live-row .dir {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+  text-align: right;
 }
 
 .live-row .src {

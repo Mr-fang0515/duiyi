@@ -37,7 +37,7 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
 
 /* ---------------- 调试日志（?debug=1 打开） ---------------- */
 
-const APP_VERSION = 'v1.1.8';
+const APP_VERSION = 'v1.2.0';
 const DEBUG = new URLSearchParams(location.search).has('debug');
 let debugEl = null;
 let debugHeadEl = null;
@@ -843,7 +843,10 @@ function openSettingsSheet() {
 /* ---------------- 连续听译 ---------------- */
 
 const live = {
-  engine: new SpeechEngine(),
+  engine: new SpeechEngine(),      // 正向：源语言 → 目标语言
+  engineRev: new SpeechEngine(),   // 反向：目标语言 → 源语言（双向常驻）
+  dual: false,                     // 是否处于双向模式
+  revDead: false,                  // 反向识别启动失败（设备不支持双开）
   on: false,
   src: null,
   dst: null,
@@ -855,16 +858,39 @@ const live = {
   activeDst: null,
   items: [],
   interim: '',
+  interimRev: '',
+  cand: [],          // 双向模式下暂存候选，避免同一句话被两个引擎各记一遍
+  candTimer: null,
   queue: Promise.resolve(),
   seq: 0,
 };
+
+/* ---- 语种脚本判定：挡掉"用英语模型听中文"这类明显串台的输出 ---- */
+
+const SCRIPT_BY_LANG = { zh: 'cjk', ja: 'cjk', ko: 'hangul', ar: 'arabic', ru: 'cyrillic', th: 'thai' };
+const SCRIPT_RE = {
+  cjk: /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/g,
+  hangul: /[\uac00-\ud7af]/g,
+  arabic: /[\u0600-\u06ff]/g,
+  cyrillic: /[\u0400-\u04ff]/g,
+  thai: /[\u0e00-\u0e7f]/g,
+  latin: /[A-Za-z\u00c0-\u024f]/g,
+};
+const scriptOf = (code) => SCRIPT_BY_LANG[String(code || 'en').split('-')[0]] || 'latin';
+
+function matchesScript(text, script) {
+  const letters = String(text).replace(/[\s\d\p{P}\p{S}]/gu, '');
+  if (!letters) return false;
+  const hits = (letters.match(SCRIPT_RE[script]) || []).length;
+  return hits / letters.length >= 0.5;
+}
 
 function renderLiveList() {
   const body = $('#liveBody');
   if (!body) return;
   const stick = body.dataset.stick !== '0';
 
-  if (!live.items.length && !live.interim) {
+  if (!live.items.length && !live.interim && !live.interimRev) {
     body.innerHTML = live.on
       ? '<p class="live-empty">正在听…说一句试试<br><span class="live-sub">识别到的内容会立刻出现在这里</span></p>'
       : '<p class="live-empty">点下面的按钮开始<br>之后它会一直听，说一句翻一句</p>';
@@ -872,15 +898,25 @@ function renderLiveList() {
   }
 
   const rows = live.items.map((it) => {
-    const cls = it.status === 'error' ? 'live-row is-error' : 'live-row';
+    const cls = it.status === 'error' ? 'live-row is-error' : (it.dir === 'rev' ? 'live-row is-rev' : 'live-row');
     const dst = it.status === 'pending'
       ? '翻译中…'
       : (it.status === 'error' ? '这句没翻出来，已跳过' : it.translated);
-    return `<div class="${cls}"><p class="src">${esc(it.text)}</p><p class="dst">${esc(dst)}</p></div>`;
+    const tag = live.dual && it.from && it.to
+      ? `<span class="dir">${liveChipName(it.from)} → ${liveChipName(it.to)}</span>`
+      : '';
+    return `<div class="${cls}">${tag}<p class="src">${esc(it.text)}</p><p class="dst">${esc(dst)}</p></div>`;
   });
+
   if (live.interim) {
-    rows.push(`<div class="live-row is-live"><p class="src">${esc(live.interim)}</p><p class="dst">识别中</p></div>`);
+    const tag = live.dual ? `<span class="dir">${liveChipName(live.activeSrc)} → ${liveChipName(live.activeDst)}</span>` : '';
+    rows.push(`<div class="live-row is-live">${tag}<p class="src">${esc(live.interim)}</p><p class="dst">识别中</p></div>`);
   }
+  if (live.interimRev) {
+    const tag = live.dual ? `<span class="dir">${liveChipName(live.activeDst)} → ${liveChipName(live.activeSrc)}</span>` : '';
+    rows.push(`<div class="live-row is-live is-rev">${tag}<p class="src">${esc(live.interimRev)}</p><p class="dst">识别中</p></div>`);
+  }
+
   body.innerHTML = rows.join('');
   if (stick) body.scrollTop = body.scrollHeight;
 }
@@ -903,9 +939,12 @@ function updateLiveUI() {
       hint.textContent = `本次仍是 ${liveChipName(live.activeSrc)} → ${liveChipName(live.activeDst)}；`
         + `停止后重新开始即切换为 ${liveChipName(live.src)} → ${liveChipName(live.dst)}`;
     } else if (live.on) {
+      const dirs = live.dual
+        ? `${liveChipName(live.activeSrc)} ↔ ${liveChipName(live.activeDst)} 双向`
+        : `${liveChipName(live.activeSrc)} → ${liveChipName(live.activeDst)}`;
       hint.textContent = live.speak
-        ? '正在听…对方停顿 3 秒后朗读，朗读时暂停识别'
-        : '正在听…说一句翻一句（切到后台会停）';
+        ? `正在听（${dirs}）…停顿 3 秒后朗读`
+        : `正在听（${dirs}）…说一句翻一句`;
     } else {
       hint.textContent = '需联网 · 会持续占用麦克风，建议插着电用';
     }
@@ -930,12 +969,17 @@ function openLive() {
 
 function closeLive() {
   live.engine.abort();
+  live.engineRev.abort();
   clearTimeout(live.speakTimer);
+  clearTimeout(live.candTimer);
   live.speakTimer = null;
+  live.candTimer = null;
+  live.cand = [];
   stopSpeaking();
   live.speaking = false;
   live.on = false;
   live.interim = '';
+  live.interimRev = '';
   live.items = [];
   renderLiveList();
   updateLiveUI();
@@ -945,7 +989,7 @@ function closeLive() {
 
 async function translateLiveItem(item) {
   try {
-    const res = await translate(item.text, live.activeSrc || live.src, live.activeDst || live.dst);
+    const res = await translate(item.text, item.from, item.to);
     item.translated = res.text;
     item.status = 'ok';
   } catch (err) {
@@ -966,7 +1010,7 @@ function scheduleLiveSpeak() {
   live.speakTimer = setTimeout(flushLiveSpeak, LIVE_SPEAK_PAUSE_MS);
 }
 
-/** 把「已翻译但还没念过」的句子一次性念出来。 */
+/** 把「已翻译但还没念过」的句子一次性念出来；双向时按目标语言分组，依次念。 */
 function flushLiveSpeak() {
   live.speakTimer = null;
   if (!live.speak) return;
@@ -974,38 +1018,94 @@ function flushLiveSpeak() {
   if (!pending.length) return;
 
   pending.forEach((it) => { it.spoken = true; });
-  const text = pending.map((it) => it.translated).join(' ');
-  traceLine('LIVE', 'speak-batch', `${pending.length} 句`);
 
-  speak(text, live.activeDst || live.dst, {
-    rate: state.prefs.rate,
-    volume: 0.7,
-    onstart: () => { live.speaking = true; },
-    onend: () => { live.speaking = false; live.ttsEndedAt = Date.now(); },
-    onerror: () => { live.speaking = false; live.ttsEndedAt = Date.now(); },
-    onfail: () => { live.speaking = false; live.ttsEndedAt = Date.now(); },
-  });
+  const groups = new Map();
+  for (const it of pending) {
+    const key = it.to || live.activeDst || live.dst;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it.translated);
+  }
+  const entries = [...groups.entries()];
+  traceLine('LIVE', 'speak-batch', `${pending.length} 句 / ${entries.length} 语种`);
+
+  const speakGroup = (index) => {
+    if (index >= entries.length) return;
+    const [lang, texts] = entries[index];
+    speak(texts.join(' '), lang, {
+      rate: state.prefs.rate,
+      volume: 0.7,
+      onstart: () => { live.speaking = true; },
+      onend: () => { live.speaking = false; live.ttsEndedAt = Date.now(); speakGroup(index + 1); },
+      onerror: () => { live.speaking = false; live.ttsEndedAt = Date.now(); speakGroup(index + 1); },
+      onfail: () => { live.speaking = false; live.ttsEndedAt = Date.now(); speakGroup(index + 1); },
+    });
+  };
+  speakGroup(0);
 }
 
-function handleLiveSegment(text) {
-  // 朗读期间听到的，多半是手机自己的外放：
-  //   - pauseAsrOnSpeak=true  时整段朗读期间丢弃（最稳，代价是这几秒的话会丢）
-  //   - pauseAsrOnSpeak=false 时只在朗读刚结束的一小段尾巴上丢弃，其余照常识别
+/**
+ * 收到一段识别结果。
+ * dir='fwd'：识别的是源语言；dir='rev'：识别的是目标语言。
+ * 双向模式下两个引擎会同时听到同一句话，所以先放进候选池，
+ * 700ms 内只采纳第一个（后到的通常是把同一段声音用别的语种硬解出来的乱码）。
+ */
+function handleLiveSegment(text, dir = 'fwd') {
   const inSpeakWindow = live.speaking && state.prefs.pauseAsrOnSpeak;
   const inTail = !state.prefs.pauseAsrOnSpeak && Date.now() - live.ttsEndedAt < 350;
   if (inSpeakWindow || inTail) {
     traceLine('LIVE', 'drop-echo', text.slice(0, 16));
     return;
   }
-  const item = { id: ++live.seq, text, translated: '', status: 'pending', spoken: false };
+
+  const from = dir === 'rev' ? live.activeDst : live.activeSrc;
+  const to = dir === 'rev' ? live.activeSrc : live.activeDst;
+
+  // 用错了语种模型硬解出来的结果，文字形态通常对不上，直接丢
+  if (!matchesScript(text, scriptOf(from))) {
+    traceLine('LIVE', 'drop-script', `${from} ${text.slice(0, 12)}`);
+    return;
+  }
+
+  if (live.dual && dir === 'rev') {
+    // 双向：走候选池，避免同一句话出现两条
+    live.cand.push({ dir, text, from, to });
+    clearTimeout(live.candTimer);
+    live.candTimer = setTimeout(commitCandidates, 700);
+    return;
+  }
+  commitSegment({ dir, text, from, to });
+}
+
+/** 攒一小会儿，只保留最早到达的那条（同一段声音只翻一次）。 */
+function commitCandidates() {
+  live.candTimer = null;
+  const list = live.cand;
+  live.cand = [];
+  if (!list.length) return;
+  commitSegment(list[0]);
+}
+
+function commitSegment({ dir, text, from, to }) {
+  const item = {
+    id: ++live.seq, dir, from, to, text, translated: '', status: 'pending', spoken: false,
+  };
   live.items.push(item);
   if (live.items.length > 120) live.items = live.items.slice(-120);
-  live.interim = '';
+  if (dir === 'rev') live.interimRev = '';
+  else live.interim = '';
   renderLiveList();
   // 有人还在说：把"停顿后朗读"的计时重置掉
   scheduleLiveSpeak();
   // 串行翻译，避免一瞬间打爆免费接口
   live.queue = live.queue.then(() => translateLiveItem(item));
+}
+
+function updateLiveState() {
+  live.on = live.engine.listening || live.engineRev.listening;
+  if (!live.engine.listening) live.interim = '';
+  if (!live.engineRev.listening) live.interimRev = '';
+  updateLiveUI();
+  renderLiveList();
 }
 
 function startLive({ keep = false } = {}) {
@@ -1016,45 +1116,72 @@ function startLive({ keep = false } = {}) {
   // 开麦这一刻锁定方向：之后再换语言也不打断本次会话，停止后才生效
   live.activeSrc = live.src;
   live.activeDst = live.dst;
+  // 两种语言脚本不同（中/英、中/俄…）才有双向的意义；同为拉丁字母的双向分不清，仍走单向
+  live.dual = scriptOf(live.activeSrc) !== scriptOf(live.activeDst);
+  live.revDead = false;
+
   // 先停朗读再开麦：prime 在 stopSpeaking 后面才不会被立刻取消掉
   stopSpeaking();
   stopAllListening();
   primeAudio();
   clearTimeout(live.speakTimer);
+  clearTimeout(live.candTimer);
   live.speakTimer = null;
+  live.candTimer = null;
+  live.cand = [];
   live.speaking = false;
+  live.interim = '';
+  live.interimRev = '';
   if (!keep) {
     live.items = [];
-    live.interim = '';
     live.seq = 0;
     renderLiveList();
   }
 
+  const startEngine = (engine, lang, dir) => engine.start({
+    lang,
+    mode: 'continuous',
+    onSegment: (text) => handleLiveSegment(text, dir),
+    onInterim: (text) => {
+      if (dir === 'rev') live.interimRev = text;
+      else live.interim = text;
+      renderLiveList();
+    },
+    onState: updateLiveState,
+    onError: (err) => {
+      if (dir === 'rev') {
+        // 反向引擎起不来（多数是系统不允许同时开两路）：退回单向，别影响正向
+        live.revDead = true;
+        live.dual = false;
+        live.interimRev = '';
+        updateLiveState();
+        toast('这台设备不支持双向同时识别，已切回单向');
+        traceLine('LIVE', 'rev-dead', err.message);
+        return;
+      }
+      toast(err.message);
+      updateLiveState();
+    },
+  });
+
   try {
-    live.engine.start({
-      lang: live.activeSrc,
-      mode: 'continuous',
-      onSegment: handleLiveSegment,
-      onInterim: (text) => {
-        live.interim = text;
-        renderLiveList();
-      },
-      onState: (s) => {
-        live.on = s === 'listening';
-        if (!live.on) live.interim = '';
-        updateLiveUI();
-        renderLiveList();
-      },
-      onError: (err) => {
-        toast(err.message);
-        live.on = false;
-        updateLiveUI();
-      },
-    });
+    startEngine(live.engine, live.activeSrc, 'fwd');
+    if (live.dual) {
+      setTimeout(() => {
+        if (!live.on) return;          // 正向都没起来就不折腾反向
+        try {
+          startEngine(live.engineRev, live.activeDst, 'rev');
+        } catch (err) {
+          live.revDead = true;
+          live.dual = false;
+          traceLine('LIVE', 'rev-fail', err.message);
+          updateLiveState();
+        }
+      }, 350);
+    }
   } catch (err) {
     toast(err.message || '无法开始听译');
-    live.on = false;
-    updateLiveUI();
+    updateLiveState();
   }
 }
 
@@ -1072,7 +1199,7 @@ function swapLiveLangs() {
   live.dst = tmp;
 
   updateLiveUI();
-  if (live.engine.listening) {
+  if (live.on) {
     toast(`已设为 ${liveChipName(live.src)} → ${liveChipName(live.dst)}，停止后重新开始生效`, 3000);
   } else {
     toast(`${liveChipName(live.src)} → ${liveChipName(live.dst)}`);
@@ -1080,8 +1207,12 @@ function swapLiveLangs() {
 }
 
 function toggleLive() {
-  if (live.engine.listening) live.engine.stop('user');
-  else startLive();
+  if (live.on) {
+    live.engine.stop('user');
+    live.engineRev.stop('user');
+  } else {
+    startLive();
+  }
 }
 
 function pickLiveLang(which) {
@@ -1107,7 +1238,7 @@ function pickLiveLang(which) {
         closeSheet();
         updateLiveUI();
         // 同样不打断正在进行的听译：新方向等停止后重新开始才生效
-        if (live.engine.listening) {
+        if (live.on) {
           toast(`已设为 ${liveChipName(live.src)} → ${liveChipName(live.dst)}，停止后重新开始生效`, 3000);
         }
       });
@@ -1294,7 +1425,9 @@ function boot() {
   ensureDebugPanel();
   setTtsTracer((event, detail) => traceLine('TTS', event, detail));
   live.engine.onTrace = (event, detail) => traceLine('LIVE', event, detail);
+  live.engineRev.onTrace = (event, detail) => traceLine('LIVE-R', event, detail);
   bindVisibilityStop(live.engine);
+  bindVisibilityStop(live.engineRev);
   // iOS 上 navigator.onLine 启动瞬间可能误报离线，别据此显示横幅；
   // 只认真实发生的 offline 事件和翻译失败。
   setOfflineBanner(false);
